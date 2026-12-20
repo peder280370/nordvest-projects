@@ -1,0 +1,7 @@
+name = "pdftext"
+version = "0.1.0"
+description = "Prints the text of a PDF file"
+entry = "main.nv"
+
+[dependencies]
+pdf = { path = "../pdf" }

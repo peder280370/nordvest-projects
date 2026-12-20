@@ -1,0 +1,17 @@
+import flate.adler
+import std.test
+
+@test
+fn knownChecksums()
+    assertEq(adler32("abc".bytes()), 0x024D0127)
+    assertEq(adler32("Wikipedia".bytes()), 0x11E60398)
+
+@test
+fn longInputStaysInRange()
+    // 100 000 bytes of 255: the sums wrap many times.
+    let sum = adler32([255 for i in [0, 100000[])
+    assertTrue(0 ≤ sum ∧ sum < 2^32)
+
+@test
+fn aByteOutOfRangeIsRefused()
+    assertPanics(() → adler32([256]))

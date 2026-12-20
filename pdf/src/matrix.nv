@@ -1,0 +1,44 @@
+/**
+ * The matrices that place things on a page (ISO 32000-1, 8.3): six numbers
+ * `a b c d e f` that take a point (x, y) to (a·x + c·y + e, b·x + d·y + f).
+ *
+ *     nothing moved        Matrix.identity()
+ *     moved by (x, y)      Matrix.shift(x, y)
+ *     one after another    m.followedBy(n)
+ *     a point              m.x(px, py), m.y(px, py)
+ */
+
+/** A transformation of the plane: scaling, turning and moving. */
+pub struct Matrix(pub a: float, pub b: float, pub c: float, pub d: float, pub e: float, pub f: float)
+
+    /** The matrix that leaves every point where it is. */
+    pub static fn identity() → Matrix
+        → Matrix(1.0, 0.0, 0.0, 1.0, 0.0, 0.0)
+
+    /** The matrix that moves every point by (x, y). */
+    pub static fn shift(x: float, y: float) → Matrix
+        → Matrix(1.0, 0.0, 0.0, 1.0, x, y)
+
+    /** The matrix of six numbers in the order PDF writes them; identity if there are fewer. */
+    pub static fn of(numbers: [float]) → Matrix
+        if numbers.length < 6
+            → Matrix.identity()
+        → Matrix(numbers[0], numbers[1], numbers[2], numbers[3], numbers[4], numbers[5])
+
+    /** This transformation and then `next`: what PDF writes as this × next. */
+    pub fn followedBy(next: Matrix) → Matrix
+        → Matrix(a * next.a + b * next.c, a * next.b + b * next.d,
+                 c * next.a + d * next.c, c * next.b + d * next.d,
+                 e * next.a + f * next.c + next.e, e * next.b + f * next.d + next.f)
+
+    /** Where the point (px, py) lands, across the page. */
+    pub fn x(px: float, py: float) → float
+        → a * px + c * py + e
+
+    /** Where the point (px, py) lands, up the page. */
+    pub fn y(px: float, py: float) → float
+        → b * px + d * py + f
+
+    /** How much a length up the page is stretched: the size text comes out at, for a font of size 1. */
+    pub fn height() → float
+        → (c * c + d * d).sqrt()

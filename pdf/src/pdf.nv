@@ -1,0 +1,106 @@
+/**
+ * Reading PDF files: the text of their pages.
+ *
+ *     open a file       Pdf.open("paper.pdf")? → Pdf
+ *     from memory       Pdf.parse(bytes)?
+ *     how long it is    doc.pageCount
+ *     the text          doc.text()? → str, doc.pageText(0)? → str
+ *     about the file    doc.version, doc.title, doc.author
+ *
+ * A subset of the format: files that are not encrypted, streams in
+ * FlateDecode, ASCIIHexDecode or ASCII85Decode, and fonts that carry a
+ * ToUnicode map or use WinAnsiEncoding. Text comes in the order the page shows it.
+ */
+
+import pdf.objects
+import pdf.parser
+import pdf.document
+import pdf.fonts
+import pdf.text
+import std.bytes
+import std.fs
+
+/** A PDF document that has been read. */
+pub class Pdf(doc: Document, pages: [PdfObject])
+
+    /**
+     * The document in the file at `path`.
+     *
+     * Err: the file cannot be read, is not a PDF, or is encrypted.
+     * aka: load, read, fromFile
+     */
+    pub static fn open(path: str) → Result<Pdf>
+        if let bytes = readBytes(path)
+            → Pdf.parse(bytes)
+        → Err("pdf: cannot read {path}")
+
+    /**
+     * The document that the bytes of a PDF file hold.
+     *
+     * Err: the bytes are not a PDF, or the file is encrypted.
+     */
+    pub static fn parse(data: Bytes) → Result<Pdf>
+        let doc = Document.read(data.toArray())?
+        → Ok(Pdf(doc, doc.pages()))
+
+    /** The number of pages. */
+    pub fn pageCount → int
+        → pages.length
+
+    /** The version the file states in its first line, such as "1.7". */
+    pub fn version → str
+        → doc.version
+
+    /** The title in the document's information; "" if it has none. */
+    pub fn title → str
+        → infoText("Title")
+
+    /** The author in the document's information; "" if it has none. */
+    pub fn author → str
+        → infoText("Author")
+
+    /** A text entry of the information dictionary: UTF-16 when it starts with the mark FE FF, else one byte a character. */
+    fn infoText(key: str) → str
+        let bytes = bytesOf(doc.get(doc.info(), key)) ?? []
+        if bytes.length ≥ 2 ∧ bytes[0] == 254 ∧ bytes[1] == 255
+            → utf16Text(bytes[2, bytes.length - 1])
+        → bytes.map(b → winAnsi(b)).join("")
+
+    /**
+     * The text of the page at `index`, counted from 0, a line of the page on each line.
+     *
+     * Err: the page's content is in a filter that is not supported, or is damaged.
+     * panics: `index` is not in [0, pageCount[.
+     */
+    pub fn pageText(index: int) → Result<str>
+        requires 0 ≤ index ∧ index < pageCount
+        let page = pages[index]
+        → Ok(textOf(content(page)?, fonts(page)))
+
+    /** The fonts of a page, by the names its content uses for them. */
+    fn fonts(page: PdfObject) → [str: Font]
+        var found: [str: Font] = [:]
+        for (name, font) in entriesOf(doc.get(doc.get(page, "Resources"), "Font"))
+            found[name] = Font.of(doc, doc.resolve(font))
+        → found
+
+    /** The content of a page: one stream, or several that read as one. */
+    fn content(page: PdfObject) → Result<[int]>
+        let contents = doc.get(page, "Contents")
+        if itemsOf(contents).length == 0
+            → if entriesOf(contents).length > 0 then doc.streamBytes(contents) else Ok([])
+        var all: [int] = []
+        for part in itemsOf(contents)
+            all = all + doc.streamBytes(part)? + [10]
+        → Ok(all)
+
+    /**
+     * The text of every page, with an empty line between pages.
+     *
+     * Err: a page's content is in a filter that is not supported, or is damaged.
+     */
+    pub fn text() → Result<str>
+        var parts: [str] = []
+        for i in [0, pageCount[
+            parts.push(pageText(i)?)
+        → Ok(parts.join("\n\n"))

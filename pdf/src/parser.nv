@@ -1,0 +1,295 @@
+/**
+ * Reading PDF syntax: bytes into objects (ISO 32000-1, 7.2 and 7.3).
+ *
+ *     one object at a time    let p = PdfParser(bytes); p.next() → PdfObject?
+ *
+ * The same syntax serves the file, where words such as `obj` appear between
+ * the objects, and a page's content, where the words are drawing operators.
+ */
+
+import pdf.objects
+
+/** True for the six bytes that separate tokens: NUL, tab, LF, FF, CR, space. */
+pub pure fn isSpace(b: int) → bool
+    example isSpace(32) ∧ isSpace(10) ∧ ¬isSpace(65)
+    → b == 32 ∨ b == 10 ∨ b == 13 ∨ b == 9 ∨ b == 12 ∨ b == 0
+
+/** True for the bytes that end a token and mean something themselves: ( ) < > [ ] { } / %. */
+pub pure fn isDelimiter(b: int) → bool
+    example isDelimiter(47) ∧ ¬isDelimiter(65)
+    → b == 40 ∨ b == 41 ∨ b == 60 ∨ b == 62 ∨ b == 91 ∨ b == 93 ∨ b == 123 ∨ b == 125 ∨ b == 47 ∨ b == 37
+
+/**
+ * The value of a hexadecimal digit, in either case.
+ *
+ * Gives -1 for a byte that is not one.
+ */
+pub pure fn hexValue(b: int) → int
+    ensures -1 ≤ result ∧ result ≤ 15
+    example hexValue(57) == 9
+    example hexValue(70) == 15
+    example hexValue(102) == 15
+    example hexValue(71) == -1
+    if 48 ≤ b ∧ b ≤ 57
+        → b - 48
+    if 65 ≤ b ∧ b ≤ 70
+        → b - 55
+    if 97 ≤ b ∧ b ≤ 102
+        → b - 87
+    → -1
+
+/** The bytes that hexadecimal digit values spell, two to a byte; a missing last digit is 0. */
+pub fn hexPairs(digits: [int]) → [int]
+    example hexPairs([4, 8, 6, 5]) == [72, 101]
+    example hexPairs([4]) == [64]
+    → [digits[i] * 16 + (if i + 1 < digits.length then digits[i + 1] else 0) for i in [0, digits.length[ if i % 2 == 0]
+
+/** True if the bytes of `word` stand in `data` at index `at`. */
+pub fn startsAt(data: [int], word: [int], at: int) → bool
+    example startsAt("abcabc".bytes(), "ca".bytes(), 2)
+    example ¬startsAt("abc".bytes(), "bcd".bytes(), 1)
+    if at < 0 ∨ at + word.length > data.length
+        → false
+    → ∀ k ∈ [0, word.length[: data[at + k] == word[k]
+
+/** Where the bytes of `word` next occur in `data` at or after `start`; -1 if nowhere. */
+pub fn find(data: [int], word: [int], start: int) → int
+    example find("abcabc".bytes(), "ca".bytes(), 0) == 2
+    example find("abc".bytes(), "x".bytes(), 0) == -1
+    var i = max(0, start)
+    while i + word.length ≤ data.length
+        if data[i] == word[0] ∧ startsAt(data, word, i)
+            → i
+        i += 1
+    → -1
+
+/** The text of bytes that are each one character: Latin-1. */
+pub fn latin1(bytes: [int]) → str
+    example latin1([80, 68, 70]) == "PDF"
+    → bytes.map(b → "{b.toChar()}").join("")
+
+/** Reads objects from bytes, front to back. */
+pub class PdfParser(data: [int])
+    /** The index of the next byte to read. */
+    pub var position: int = 0
+
+    /** True when nothing but white space and comments is left. */
+    pub fn atEnd() → bool
+        skipSpace()
+        → position ≥ data.length
+
+    /** Moves past white space and `%` comments. */
+    pub fn skipSpace()
+        while position < data.length ∧ (isSpace(data[position]) ∨ data[position] == 37)
+            if data[position] == 37
+                skipLine()
+            else
+                position += 1
+
+    /** Moves to the end of the line: the rest of a comment. */
+    fn skipLine()
+        while position < data.length ∧ data[position] ≠ 10 ∧ data[position] ≠ 13
+            position += 1
+
+    /**
+     * The next object: a value, or a bare word as a `PdfOperator`.
+     *
+     * nil: the bytes have run out, or what is there is no object (a stray `)` or `>`).
+     */
+    pub fn next() → PdfObject?
+        skipSpace()
+        if position ≥ data.length
+            → nil
+        match data[position]
+            47: → name()
+            40: → PdfString(literal())
+            60: → angle()
+            91: → array()
+            41 | 62 | 93 | 123 | 125: → stray()
+            _: → bare()
+
+    /** `/Name`. */
+    fn name() → PdfObject
+        position += 1
+        → PdfName(word())
+
+    /** `<<` opens a dictionary, `<` alone a string in hexadecimal. */
+    fn angle() → PdfObject
+        if position + 1 < data.length ∧ data[position + 1] == 60
+            → dictionary()
+        → PdfString(hexString())
+
+    /** A closing bracket with nothing open: skipped, and no object. */
+    fn stray() → PdfObject?
+        position += 1
+        → nil
+
+    /** A word that is not a name: a keyword, a number, a reference, or an operator. */
+    fn bare() → PdfObject?
+        let w = word()
+        if w == ""
+            → stray()
+        if let x = numeric(w)
+            → reference(x)
+        match w
+            "true": → PdfBool(true)
+            "false": → PdfBool(false)
+            "null": → PdfNull
+            _: → PdfOperator(w)
+
+    /** A number is a reference when a generation and `R` follow it: `12 0 R`. */
+    fn reference(x: float) → PdfObject
+        let back = position
+        if x ≥ 0.0 ∧ x == x.toInt().toFloat() ∧ generationAndR()
+            → PdfRef(x.toInt())
+        position = back
+        → PdfNumber(x)
+
+    /** True, and past them, if a whole number and the word `R` come next. */
+    fn generationAndR() → bool
+        skipSpace()
+        let generation = word()
+        if generation == "" ∨ generation.contains(".") ∨ numeric(generation) == nil
+            → false
+        skipSpace()
+        → word() == "R"
+
+    /** The bytes up to the next white space or delimiter, as text; `#41` in a name is the byte 0x41. */
+    fn word() → str
+        var bytes: [int] = []
+        while position < data.length ∧ ¬isSpace(data[position]) ∧ ¬isDelimiter(data[position])
+            bytes.push(wordByte())
+        → latin1(bytes)
+
+    /** The next byte of a word, moving past it: the byte itself, or the one that `#xx` names. */
+    fn wordByte() → int
+        let b = data[position]
+        let escaped = b == 35 ∧ position + 2 < data.length ∧ hexValue(data[position + 1]) ≥ 0 ∧ hexValue(data[position + 2]) ≥ 0
+        if ¬escaped
+            position += 1
+            → b
+        position += 3
+        → hexValue(data[position - 2]) * 16 + hexValue(data[position - 1])
+
+    /** `(…)`: parentheses nest, and a backslash escapes. */
+    fn literal() → [int]
+        var out: [int] = []
+        var depth = 1
+        position += 1
+        while position < data.length ∧ depth > 0
+            let b = data[position]
+            position += 1
+            if b == 92
+                escape(out)
+                continue
+            if b == 40
+                depth += 1
+            if b == 41
+                depth -= 1
+            if depth > 0
+                out.push(b)
+        → out
+
+    /** What follows a backslash in a string: a letter for a control character, up to three octal digits, or the byte itself. */
+    fn escape(out: [int])
+        if position ≥ data.length
+            return
+        let e = data[position]
+        position += 1
+        match e
+            110: out.push(10)
+            114: out.push(13)
+            116: out.push(9)
+            98: out.push(8)
+            102: out.push(12)
+            [48, 55]: out.push(octal(e - 48))
+            13: skip(10)            // a backslash at the end of a line joins the lines
+            10: return
+            _: out.push(e)
+
+    /** The value of an octal escape whose first digit is `first`; up to two more digits are read. */
+    fn octal(first: int) → int
+        var value = first
+        var digits = 1
+        while digits < 3 ∧ position < data.length ∧ 48 ≤ data[position] ∧ data[position] ≤ 55
+            value = value * 8 + data[position] - 48
+            position += 1
+            digits += 1
+        → value & 255
+
+    /** Moves past the byte `b` if it is the next one. */
+    fn skip(b: int)
+        if position < data.length ∧ data[position] == b
+            position += 1
+
+    /** `<48656C6C6F>`: pairs of hexadecimal digits; anything that is not a digit is skipped. */
+    fn hexString() → [int]
+        var end = position + 1
+        while end < data.length ∧ data[end] ≠ 62
+            end += 1
+        let digits = [hexValue(data[i]) for i in [position + 1, end[ if hexValue(data[i]) ≥ 0]
+        position = min(data.length, end + 1)
+        → hexPairs(digits)
+
+    /** True when the next byte is `b`, which closes what is being read, or the bytes have run out. */
+    fn closes(b: int) → bool
+        skipSpace()
+        → position ≥ data.length ∨ data[position] == b
+
+    fn array() → PdfObject
+        var items: [PdfObject] = []
+        position += 1
+        while ¬closes(93)
+            if let item = next()
+                items.push(item)
+        position = min(data.length, position + 1)
+        → PdfArray(items)
+
+    fn dictionary() → PdfObject
+        var entries: [str: PdfObject] = [:]
+        position += 2
+        while ¬closes(62)
+            let key = nameOf(next() ?? PdfNull)
+            let value = next()
+            if key ≠ nil ∧ value ≠ nil
+                entries[key] = value
+        position = min(data.length, position + 2)
+        → PdfDict(entries)
+
+/**
+ * The number that text spells, as PDF writes numbers: `12`, `-3`, `+.5`, `4.`.
+ *
+ * nil: the text is not a number.
+ */
+pub fn numeric(text: str) → float?
+    example numeric("12") == 12.0
+    example numeric("-.5") == -0.5
+    example numeric("4.") == 4.0
+    example numeric("Tj") == nil
+    example numeric("-") == nil
+    var whole = 0.0
+    var fraction = 0.0
+    var scale = 1.0
+    var digits = 0
+    var dots = 0
+    var at = 0
+    for c in text
+        let b = c.toInt()
+        let sign = (b == 45 ∨ b == 43) ∧ at == 0
+        at += 1
+        if sign
+            continue
+        if b == 46
+            dots += 1
+            continue
+        if b < 48 ∨ b > 57
+            → nil
+        digits += 1
+        if dots == 0
+            whole = whole * 10.0 + (b - 48).toFloat()
+        else
+            scale = scale / 10.0
+            fraction += (b - 48).toFloat() * scale
+    if digits == 0 ∨ dots > 1
+        → nil
+    → if text.startsWith("-") then -(whole + fraction) else whole + fraction

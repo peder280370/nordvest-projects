@@ -1,0 +1,39 @@
+/** What the command line of pdftext asks for. */
+pub class Options(pub path: str, pub page: int, pub marks: bool, pub info: bool, pub problem: str?)
+
+    /** The options that the arguments spell; `problem` says what is wrong with them, if anything. */
+    pub static fn parse(arguments: [str]) → Options
+        example Options.parse(["a.pdf"]).path == "a.pdf"
+        example Options.parse(["--page", "3", "a.pdf"]).page == 3
+        example Options.parse(["--marks", "a.pdf"]).marks
+        example Options.parse([]).problem ≠ nil
+        example Options.parse(["--page", "x", "a.pdf"]).problem ≠ nil
+        example Options.parse(["a.pdf", "b.pdf"]).problem ≠ nil
+        var path = ""
+        var page = 0
+        var marks = false
+        var info = false
+        var problem: str? = nil
+        var i = 0
+        while i < arguments.length
+            let a = arguments[i]
+            if a == "--marks"
+                marks = true
+            else if a == "--info"
+                info = true
+            else if a == "--page"
+                // The number is the next argument.
+                i += 1
+                page = if i < arguments.length then arguments[i].toInt() ?? 0 else 0
+            else if a.startsWith("--")
+                problem = "there is no option {a}"
+            else if path ≠ ""
+                problem = "one file at a time: {path} and {a} were both given"
+            else
+                path = a
+            i += 1
+        if "--page" ∈ arguments ∧ page < 1
+            problem = "--page takes a page number, counted from 1"
+        if path == "" ∧ problem == nil
+            problem = "no file was given"
+        → Options(path, page, marks, info, problem)

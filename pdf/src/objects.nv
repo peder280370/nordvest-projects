@@ -1,0 +1,87 @@
+/**
+ * The objects a PDF file is made of (ISO 32000-1, 7.3).
+ *
+ *     what kind it is      match o … PdfName(n): …, PdfNumber(x): …
+ *     as a simpler value   nameOf(o) → str?, intOf(o) → int?, itemsOf(o), entriesOf(o)
+ */
+
+/** One object of a PDF file. */
+pub sealed class PdfObject
+    PdfNull
+    PdfBool(value: bool)
+    PdfNumber(value: float)
+    /** A name, without its slash: `/Type` is `PdfName("Type")`. */
+    PdfName(name: str)
+    /** A string, as the bytes it holds: what they mean depends on where the string is used. */
+    PdfString(bytes: [int])
+    PdfArray(items: [PdfObject])
+    PdfDict(entries: [str: PdfObject])
+    /** `12 0 R`: the object numbered 12, wherever the file defines it. */
+    PdfRef(number: int)
+    /** A dictionary and the bytes that follow it, still encoded as the dictionary's `Filter` says. */
+    PdfStream(entries: [str: PdfObject], data: [int])
+    /** A bare word: an operator of a content stream, or a keyword such as `obj`. */
+    PdfOperator(word: str)
+
+/**
+ * The name an object is.
+ *
+ * nil: the object is not a name.
+ */
+pub fn nameOf(o: PdfObject) → str?
+    match o
+        PdfName(n): → n
+        _: → nil
+
+/**
+ * The number an object is.
+ *
+ * nil: the object is not a number.
+ */
+pub fn numberOf(o: PdfObject) → float?
+    match o
+        PdfNumber(x): → x
+        _: → nil
+
+/**
+ * The whole number an object is; a fraction is cut off.
+ *
+ * nil: the object is not a number.
+ */
+pub fn intOf(o: PdfObject) → int?
+    match o
+        PdfNumber(x): → x.toInt()
+        _: → nil
+
+/**
+ * The bytes of a string object.
+ *
+ * nil: the object is not a string.
+ */
+pub fn bytesOf(o: PdfObject) → [int]?
+    match o
+        PdfString(b): → b
+        _: → nil
+
+/** The items of an array object; none for any other object. */
+pub fn itemsOf(o: PdfObject) → [PdfObject]
+    match o
+        PdfArray(items): → items
+        _: → []
+
+/** The entries of a dictionary, or of the dictionary of a stream; none for any other object. */
+pub fn entriesOf(o: PdfObject) → [str: PdfObject]
+    match o
+        PdfDict(entries): → entries
+        PdfStream(entries, data): → entries
+        _: → [:]
+
+/** What a dictionary or stream says it is in its `Type` entry, such as "Page"; "" if it does not say. */
+pub fn typeOf(o: PdfObject) → str
+    → nameOf(entriesOf(o)["Type"] ?? PdfNull) ?? ""
+
+/** The word a bare word is, such as an operator's "Tj"; "" for any other object. */
+pub fn wordOf(o: PdfObject) → str
+    match o
+        PdfOperator(word): → word
+        _: → ""

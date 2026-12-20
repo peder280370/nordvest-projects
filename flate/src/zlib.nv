@@ -1,0 +1,61 @@
+/**
+ * The zlib format (RFC 1950): a DEFLATE stream with two bytes in front and an
+ * Adler-32 checksum of the uncompressed bytes behind.
+ *
+ *     read                    Zlib.decompress(data)? → Bytes
+ *     write, uncompressed     Zlib.store(data) → Bytes
+ */
+
+import std.bytes
+import flate.adler
+import flate.inflate
+
+/** The zlib format. */
+pub class Zlib
+    /**
+     * The bytes that a zlib stream holds.
+     *
+     * Err: the header is not zlib's, the stream is damaged or cut short, or the checksum does not match.
+     * aka: inflate, uncompress, decode
+     */
+    pub static fn decompress(data: Bytes) → Result<Bytes>
+        if data.length < 6
+            → Err("zlib: {data.length} bytes is too short to be a zlib stream")
+        let method = data[0]
+        let flags = data[1]
+        if (method & 15) ≠ 8 ∨ (method * 256 + flags) % 31 ≠ 0
+            → Err("zlib: the first two bytes are not a zlib header")
+        if (flags & 32) ≠ 0
+            → Err("zlib: the stream needs a preset dictionary")
+        let values = data.toArray()
+        let got = inflateFrom(values, 2)?
+        if got.end + 4 > values.length
+            → Err("zlib: the checksum is missing")
+        let stated = data.u32(got.end)
+        let found = adler32(got.bytes)
+        if stated ≠ found
+            → Err("zlib: the checksum is {stated} and the bytes give {found}")
+        → Ok(Bytes.of(got.bytes))
+
+    /**
+     * A zlib stream that holds the bytes as they are, in stored blocks: valid
+     * for any reader, and no smaller than the data.
+     */
+    pub static fn store(data: Bytes) → Bytes
+        let values = data.toArray()
+        let out = Bytes.of([0x78, 0x01])
+        var at = 0
+        // A stored block holds at most 65535 bytes; an empty input still needs one block.
+        while true
+            let size = min(65535, values.length - at)
+            let last = at + size == values.length
+            out.append(if last then 1 else 0)
+            out.appendU16(size, ByteOrder.Little)
+            out.appendU16(size ⊕ 0xFFFF, ByteOrder.Little)
+            for i in [at, at + size[
+                out.append(values[i])
+            at += size
+            if last
+                break
+        out.appendU32(adler32(values))
+        → out

@@ -1,0 +1,171 @@
+/**
+ * The text a page shows: its content stream read for the operators that
+ * show text and say where (ISO 32000-1, 9.4).
+ *
+ *     the text of a content stream    textOf(content, fonts) → str
+ *
+ * Text comes out in the order the stream shows it, which is the reading order
+ * for most files and not for all. Where each piece lands on the page is worked
+ * out from the matrices and the widths of the glyphs: a piece at another
+ * height starts a new line, and one that begins clear of where the last ended
+ * is a new word.
+ */
+
+import pdf.objects
+import pdf.parser
+import pdf.fonts
+import pdf.matrix
+
+/** Reads the operators of a page and collects the text they show, a line at a time. */
+class PageText(fonts: [str: Font])
+    var done: [str] = []
+    var current: [str] = []
+    /** True when the text to come begins clear of the text before it: a space is owed unless the text brings its own. */
+    var gap: bool = false
+
+    // The graphics state, as far as text needs it.
+    var page: Matrix = Matrix.identity()        // user space to the page (the CTM)
+    var saved: [Matrix] = []                    // what `q` put aside
+    var line: Matrix = Matrix.identity()        // where the current line starts
+    var pen: Matrix = Matrix.identity()         // where the next glyph goes
+    var font: Font = Font.plain()
+    var size: float = 0.0
+    var leading: float = 0.0
+    var charSpace: float = 0.0
+    var wordSpace: float = 0.0
+
+    // Where the last text ended on the page.
+    var shown: bool = false
+    var endX: float = 0.0
+    var endY: float = 0.0
+
+    /** One operator with the values that stood in front of it. */
+    fn run(op: str, operands: [PdfObject])
+        let n = [numberOf(o) ?? 0.0 for o in operands]
+        let last = if operands.length > 0 then operands[operands.length - 1] else PdfNull
+        match op
+            "q": saved.push(page)
+            "Q": restore()
+            "cm": page = Matrix.of(n).followedBy(page)
+            "BT": startLine(Matrix.identity())
+            "Tm": startLine(Matrix.of(n))
+            "Td": startLine(Matrix.shift(n[0], n[1]).followedBy(line))
+            "TD":
+                leading = -n[1]
+                startLine(Matrix.shift(n[0], n[1]).followedBy(line))
+            "T*": nextLine()
+            "TL": leading = n[0]
+            "Tc": charSpace = n[0]
+            "Tw": wordSpace = n[0]
+            "Tf":
+                font = fonts[nameOf(operands[0]) ?? ""] ?? Font.plain()
+                size = n[1]
+            "Tj": show(last)
+            "TJ": showEach(itemsOf(last))
+            "'" | "\"":
+                nextLine()
+                show(last)
+            _: return
+
+    /** True if the operator has the operands it needs; one that lacks them is left out. */
+    fn complete(op: str, count: int) → bool
+        match op
+            "Tm" | "cm": → count ≥ 6
+            "Tf" | "Td" | "TD": → count ≥ 2
+            "TL" | "Tc" | "Tw": → count ≥ 1
+            _: → true
+
+    /** `Q`: back to what the last `q` put aside; one with nothing to go back to is left out. */
+    fn restore()
+        if saved.length > 0
+            page = saved.pop()
+
+    fn startLine(at: Matrix)
+        line = at
+        pen = at
+
+    /** `T*`: down by the leading. */
+    fn nextLine()
+        startLine(Matrix.shift(0.0, -leading).followedBy(line))
+
+    /** A string: its text, at the pen, which then moves on by the widths of its glyphs. */
+    fn show(string: PdfObject)
+        let codes = font.codes(bytesOf(string) ?? [])
+        if codes.length == 0
+            return
+        place()
+        add(codes.map(c → font.meaning(c)).join(""))
+        let widths = ∑ c ∈ codes: font.width(c) / 1000.0 * size + charSpace
+        let spaces = if font.wide then 0 else codes.filter(c → c == 32).length
+        pen = Matrix.shift(widths + spaces.toFloat() * wordSpace, 0.0).followedBy(pen)
+        let end = pen.followedBy(page)
+        shown = true
+        endX = end.x(0.0, 0.0)
+        endY = end.y(0.0, 0.0)
+
+    /** `[(A) -250 (B)] TJ`: strings, and numbers that pull the next one back by thousandths of the font's size. */
+    fn showEach(items: [PdfObject])
+        for item in items
+            show(item)
+            if let shift = numberOf(item)
+                pen = Matrix.shift(-shift / 1000.0 * size, 0.0).followedBy(pen)
+
+    /**
+     * Looks at where the pen is against where the last text ended: at another
+     * height, a new line; clear of it by a fifth of the text's height, or back
+     * before it, a new word.
+     */
+    fn place()
+        let at = pen.followedBy(page)
+        let height = max(1.0, (if size == 0.0 then 1.0 else size.abs()) * at.height())
+        let across = at.x(0.0, 0.0) - endX
+        if ¬shown
+            return
+        if (at.y(0.0, 0.0) - endY).abs() > 0.5 * height
+            newLine()
+        else if across > 0.2 * height ∨ across < -height
+            gap = true
+
+    fn add(text: str)
+        if text == ""
+            return
+        if gap ∧ current.length > 0 ∧ ¬text.startsWith(" ") ∧ ¬current[current.length - 1].endsWith(" ")
+            current.push(" ")
+        gap = false
+        current.push(text)
+
+    fn newLine()
+        let line = current.join("").trim()
+        if line ≠ ""
+            done.push(line)
+        current = []
+        gap = false
+
+    fn text() → str
+        newLine()
+        → done.join("\n")
+
+/** The index after an image written inside a page, whose bytes begin at `start`: past the `EI` that ends it. */
+fn afterInlineImage(content: [int], start: int) → int
+    var i = start
+    while i + 2 < content.length ∧ ¬(isSpace(content[i]) ∧ content[i + 1] == 69 ∧ content[i + 2] == 73)
+        i += 1
+    → min(content.length, i + 3)
+
+/** The text that a content stream shows, given the fonts of its page by resource name. */
+pub fn textOf(content: [int], fonts: [str: Font]) → str
+    let p = PdfParser(content)
+    let page = PageText(fonts)
+    var operands: [PdfObject] = []
+    while ¬p.atEnd()
+        let o = p.next() ?? PdfNull
+        let op = wordOf(o)
+        if op == ""
+            operands.push(o)
+            continue
+        if op == "ID"
+            p.position = afterInlineImage(content, p.position)      // an image's bytes are not syntax
+        if page.complete(op, operands.length)
+            page.run(op, operands)
+        operands = []
+    → page.text()

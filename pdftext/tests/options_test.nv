@@ -1,0 +1,16 @@
+import pdftext.options
+import std.test
+
+@test
+fn everyOptionAtOnce()
+    let o = Options.parse(["--marks", "--page", "2", "--info", "a.pdf"])
+    assertTrue(o.marks ∧ o.info)
+    assertEq(o.page, 2)
+    assertEq(o.path, "a.pdf")
+    assertTrue(o.problem == nil)
+
+@test
+fn whatIsWrongIsSaid()
+    assertEq(Options.parse(["--loud", "a.pdf"]).problem ?? "", "there is no option --loud")
+    assertEq(Options.parse(["--page"]).problem ?? "", "--page takes a page number, counted from 1")
+    assertEq(Options.parse([]).problem ?? "", "no file was given")

@@ -1,0 +1,53 @@
+import pdf.objects
+import pdf.parser
+import std.test
+
+fn parsed(text: str) → [PdfObject]
+    let p = PdfParser(text.bytes())
+    var out: [PdfObject] = []
+    while ¬p.atEnd()
+        if let o = p.next()
+            out.push(o)
+    → out
+
+fn shown(o: PdfObject) → str
+    match o
+        PdfNull: → "null"
+        PdfBool(b): → "{b}"
+        PdfNumber(x): → "{x}"
+        PdfName(n): → "/{n}"
+        PdfString(b): → "({latin1(b)})"
+        PdfArray(items): → "[" + items.map(i → shown(i)).join(" ") + "]"
+        PdfDict(entries): → "<<" + entries.keys().sorted().map(k → "/{k} {shown(entries[k] ?? PdfNull)}").join(" ") + ">>"
+        PdfRef(n): → "{n} R"
+        PdfStream(entries, data): → "stream of {data.length}"
+        PdfOperator(w): → w
+
+fn all(text: str) → str
+    → parsed(text).map(o → shown(o)).join(" ")
+
+@test
+fn simpleValues()
+    assertEq(all("12 -3.5 true false null /Name"), "12.0 -3.5 true false null /Name")
+    assertEq(all("/A#42C % a comment\n 7"), "/ABC 7.0")
+
+@test
+fn strings()
+    assertEq(all("(Hello (nested) \\(x\\) \\101\\n)"), "(Hello (nested) (x) A\n)")
+    assertEq(all("<48656C6C6F> <4 8 7>"), "(Hello) (Hp)")
+
+@test
+fn arraysAndDictionaries()
+    assertEq(all("[1 [2 /X] (s)]"), "[1.0 [2.0 /X] (s)]")
+    assertEq(all("<< /Type /Page /Kids [3 0 R 10 0 R] /Count 2 >>"), "<</Count 2.0 /Kids [3 R 10 R] /Type /Page>>")
+    assertEq(all("<</A<</B 1>>>>"), "<</A <</B 1.0>>>>")
+
+@test
+fn referencesAndPlainNumbers()
+    assertEq(all("1 0 R 5 6 7"), "1 R 5.0 6.0 7.0")
+    assertEq(all("3 0 obj"), "3.0 0.0 obj")
+
+@test
+fn operatorsOfAContentStream()
+    assertEq(all("BT /F1 12 Tf 72 720 Td (Hi) Tj ET"), "BT /F1 12.0 Tf 72.0 720.0 Td (Hi) Tj ET")
+    assertEq(all("[(A) -250 (B)] TJ T*"), "[(A) -250.0 (B)] TJ T*")

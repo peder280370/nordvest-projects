@@ -1,0 +1,244 @@
+/**
+ * A PDF file as its objects (ISO 32000-1, 7.5).
+ *
+ *     read a file          Document.read(bytes)? → Document
+ *     follow a reference   doc.resolve(o), doc.get(dict, "Key")
+ *     a stream's bytes     doc.streamBytes(o)?
+ *     the pages, in order  doc.pages() → [PdfObject]
+ *
+ * The objects are found by looking for every `n g obj` in the file, not by
+ * the cross-reference table at its end: slower, and it reads files whose
+ * table is damaged or is itself a compressed stream.
+ */
+
+import pdf.objects
+import pdf.parser
+import pdf.filters
+
+let OBJ = [111, 98, 106]                                        // obj
+let TRAILER = [116, 114, 97, 105, 108, 101, 114]                // trailer
+let ENDSTREAM = [101, 110, 100, 115, 116, 114, 101, 97, 109]    // endstream
+let PDF_MARK = [37, 80, 68, 70, 45]                             // %PDF-
+
+/** Walks the bytes of a file and collects every object and trailer in it. */
+class Scan(data: [int])
+    var objects: [int: PdfObject] = [:]
+    var trailer: [str: PdfObject] = [:]
+
+    fn run(start: int)
+        var i = start
+        while i < data.length
+            i = step(i)
+
+    /** Takes in what stands at index i, and gives the index to go on from. */
+    fn step(i: int) → int
+        if startsAt(data, OBJ, i) ∧ i > 0 ∧ isSpace(data[i - 1]) ∧ numberBefore(data, i) ≥ 0
+            → object(i)
+        if startsAt(data, TRAILER, i)
+            → trailerAt(i)
+        → i + 1
+
+    /** `12 0 obj … endobj`, with the `obj` at index `at`. A dictionary followed by `stream` is a stream. */
+    fn object(at: int) → int
+        let number = numberBefore(data, at)
+        let p = PdfParser(data)
+        p.position = at + 3
+        let value = p.next() ?? PdfNull
+        let after = p.position
+        if wordOf(p.next() ?? PdfNull) ≠ "stream"
+            objects[number] = value
+            → max(at + 3, after)
+        let start = afterLineBreak(data, p.position)
+        let stop = streamEnd(data, start, entriesOf(value))
+        objects[number] = PdfStream(entriesOf(value), if stop > start then data[start, stop - 1] else [])
+        // A cross-reference stream carries what a trailer would.
+        if typeOf(value) == "XRef"
+            adopt(entriesOf(value))
+        → max(at + 3, stop)
+
+    /** `trailer << … >>`, with the word at index `at`. */
+    fn trailerAt(at: int) → int
+        let p = PdfParser(data)
+        p.position = at + TRAILER.length
+        adopt(entriesOf(p.next() ?? PdfNull))
+        → max(at + TRAILER.length, p.position)
+
+    /** A later trailer is a later state of the file, so its entries win. */
+    fn adopt(entries: [str: PdfObject])
+        for (key, value) in entries
+            trailer[key] = value
+
+/** The index after the line break (CR LF, or LF) at `at`, or `at` if none stands there. */
+fn afterLineBreak(data: [int], at: int) → int
+    var i = at
+    if i < data.length ∧ data[i] == 13
+        i += 1
+    if i < data.length ∧ data[i] == 10
+        i += 1
+    → i
+
+/** The version that follows `%PDF-`: the bytes from `start` up to the white space. */
+fn versionAt(data: [int], start: int) → str
+    var end = start
+    while end < data.length ∧ end < start + 7 ∧ ¬isSpace(data[end])
+        end += 1
+    → if end > start then latin1(data[start, end - 1]) else ""
+
+/** The objects of a PDF file by number, and its trailer. */
+pub class Document(objects: [int: PdfObject], trailer: [str: PdfObject], pub version: str)
+
+    /**
+     * The objects of the file that `data` holds.
+     *
+     * Err: the bytes do not start as a PDF does, the file is encrypted, or it holds no objects.
+     */
+    pub static fn read(data: [int]) → Result<Document>
+        let header = find(data, PDF_MARK, 0)
+        if header < 0 ∨ header > 1024
+            → Err("pdf: not a PDF file: there is no %PDF- at its start")
+        let scan = Scan(data)
+        scan.run(header)
+        if scan.objects.length == 0
+            → Err("pdf: the file holds no objects")
+        if "Encrypt" ∈ scan.trailer
+            → Err("pdf: the file is encrypted, which is not supported")
+        let doc = Document(scan.objects, scan.trailer, versionAt(data, header + PDF_MARK.length))
+        doc.unpackObjectStreams()
+        → Ok(doc)
+
+    /** The object a reference stands for, followed until it is not a reference; any other object is itself. */
+    pub fn resolve(o: PdfObject) → PdfObject
+        var current = o
+        for hop in [0, 32[
+            match current
+                PdfRef(n): current = objects[n] ?? PdfNull
+                _: → current
+        → PdfNull
+
+    /** The entry `key` of a dictionary or stream, resolved; `PdfNull` when there is none. */
+    pub fn get(o: PdfObject, key: str) → PdfObject
+        → resolve(entriesOf(resolve(o))[key] ?? PdfNull)
+
+    /**
+     * The bytes of a stream object, decoded.
+     *
+     * Err: the object is not a stream, or its filter is not supported or its data damaged.
+     */
+    pub fn streamBytes(o: PdfObject) → Result<[int]>
+        match resolve(o)
+            PdfStream(entries, data): → decoded(entries, data, x → resolve(x))
+            _: → Err("pdf: expected a stream")
+
+    /** The catalog: the root of the document. `PdfNull` if the file names none. */
+    pub fn catalog() → PdfObject
+        let root = resolve(trailer["Root"] ?? PdfNull)
+        if entriesOf(root).length > 0
+            → root
+        // No usable trailer: any object that says it is the catalog.
+        let catalogs = [o for (n, o) in objects if typeOf(o) == "Catalog"]
+        → if catalogs.length > 0 then catalogs[0] else PdfNull
+
+    /** The document information dictionary (title, author, …). `PdfNull` if there is none. */
+    pub fn info() → PdfObject
+        → resolve(trailer["Info"] ?? PdfNull)
+
+    /** The page objects in reading order, each with the resources it inherits filled in. */
+    pub fn pages() → [PdfObject]
+        var out: [PdfObject] = []
+        collect(get(catalog(), "Pages"), PdfNull, 0, out)
+        → out
+
+    fn collect(node: PdfObject, inherited: PdfObject, depth: int, out: [PdfObject])
+        let entries = entriesOf(node)
+        if entries.length == 0 ∨ depth > 64
+            return
+        let own = get(node, "Resources")
+        let resources = if entriesOf(own).length > 0 then own else inherited
+        let kids = itemsOf(get(node, "Kids"))
+        if typeOf(node) == "Pages" ∨ kids.length > 0
+            for kid in kids
+                collect(resolve(kid), resources, depth + 1, out)
+            return
+        // A page: a copy of its entries, with the resources it inherits written in.
+        var page: [str: PdfObject] = [:]
+        for (key, value) in entries
+            page[key] = value
+        page["Resources"] = resources
+        out.push(PdfDict(page))
+
+    /** Objects kept inside compressed object streams (PDF 1.5) are taken out and numbered like the rest. */
+    fn unpackObjectStreams()
+        let streams = [o for (n, o) in objects if typeOf(o) == "ObjStm"]
+        for stream in streams
+            for (number, inner) in objectsIn(stream)
+                if number ∉ objects
+                    objects[number] = inner
+
+    /**
+     * The objects that one object stream holds, each with its number. In front of the stream
+     * stand a number and an offset for each; the objects follow from `First`.
+     */
+    fn objectsIn(stream: PdfObject) → [(int, PdfObject)]
+        let bytes = streamBytes(stream) ?? []        // a stream that cannot be read holds nothing we can use
+        let count = intOf(get(stream, "N")) ?? 0
+        let first = intOf(get(stream, "First")) ?? 0
+        let head = PdfParser(bytes)
+        var found: [(int, PdfObject)] = []
+        for k in [0, count[
+            let number = intOf(head.next() ?? PdfNull) ?? -1
+            let offset = intOf(head.next() ?? PdfNull) ?? -1
+            if number < 0 ∨ offset < 0 ∨ first + offset ≥ bytes.length
+                continue
+            let body = PdfParser(bytes)
+            body.position = first + offset
+            if let inner = body.next()
+                found.push((number, inner))
+        → found
+
+/** The object number written before the `obj` at index `at`: `12 0 obj`. -1 if no two numbers stand there. */
+fn numberBefore(data: [int], at: int) → int
+    var i = at - 1
+    while i ≥ 0 ∧ isSpace(data[i])
+        i -= 1
+    let generationEnd = i
+    while i ≥ 0 ∧ 48 ≤ data[i] ∧ data[i] ≤ 57
+        i -= 1
+    if i == generationEnd ∨ i < 0 ∨ ¬isSpace(data[i])
+        → -1
+    while i ≥ 0 ∧ isSpace(data[i])
+        i -= 1
+    let numberEnd = i
+    var value = 0
+    var scale = 1
+    while i ≥ 0 ∧ 48 ≤ data[i] ∧ data[i] ≤ 57
+        value += (data[i] - 48) * scale
+        scale *= 10
+        i -= 1
+    if i == numberEnd
+        → -1
+    → value
+
+/**
+ * Where the bytes of a stream that starts at `start` end. The dictionary's
+ * Length is believed when `endstream` follows it; otherwise the next
+ * `endstream` in the file is the end, without the line break in front of it.
+ */
+fn streamEnd(data: [int], start: int, entries: [str: PdfObject]) → int
+    let stated = start + (intOf(entries["Length"] ?? PdfNull) ?? -1)
+    if stated ≥ start ∧ endstreamFollows(data, stated)
+        → stated
+    var stop = find(data, ENDSTREAM, start)
+    if stop < 0
+        → data.length
+    if stop > start ∧ data[stop - 1] == 10
+        stop -= 1
+    if stop > start ∧ data[stop - 1] == 13
+        stop -= 1
+    → stop
+
+/** True if `endstream` is the next thing at or after index `at`, white space aside. */
+fn endstreamFollows(data: [int], at: int) → bool
+    var i = at
+    while i < data.length ∧ isSpace(data[i])
+        i += 1
+    → startsAt(data, ENDSTREAM, i)

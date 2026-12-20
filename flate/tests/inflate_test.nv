@@ -1,0 +1,41 @@
+// Streams made by zlib 1.x (Python's zlib module), one for each kind of block.
+
+import flate.inflate
+import std.bytes
+import std.encoding
+import std.test
+
+fn bytesOf(hex: str) → Bytes
+    → Bytes.of(Hex.decode(hex) ?? [])
+
+fn text(b: Bytes) → str
+    → b.toStr() ?? "(not text)"
+
+@test
+fn aBlockWithTheFixedCodes()
+    let out = inflate(bytesOf("cb48cdc9c957c8409000"))
+    assertEq(text(out ?? Bytes()), "hello hello hello")
+
+@test
+fn aStoredBlock()
+    let out = inflate(bytesOf("010f00f0ff73746f726564206173206974206973"))
+    assertEq(text(out ?? Bytes()), "stored as it is")
+
+@test
+fn aBlockWithItsOwnCodes()
+    // 40 sentences and then every byte value: 2056 bytes from 332.
+    let out = inflate(bytesOf("0bc94855282ccd4cce56482aca2fcf5348cbaf50c82acd2d2856c82f4b2d5228014ae72456552aa4e4a7eb29848c2a1e553caa7854f1a8e251c5c34b31032313330b2b1b3b072717370f2f1fbf80a090b088a898b884a494b48cac9cbc82a292b28aaa9aba86a696b68eae9ebe81a191b189a999b985a595b58dad9dbd83a393b38bab9bbb87a797b78faf9f7f4060507048685878446454744c6c5c7c426252724a6a5a7a466656764e6e5e7e4161517149695979456555754d6d5d7d436353734b6b5b7b476757774f6f5fff848993264f993a6dfa8c99b366cf993b6ffe82858b162f59ba6cf98a95ab56af59bb6efd868d9b366fd9ba6dfb8e9dbb76efd9bb6fff8183870e1f397aecf88993a74e9f397beefc858b972e5fb97aedfa8d9bb76edfb97beffe83878f1e3f79faecf98b97af5ebf79fbeefd878f9f3e7ff9faedfb8f9fbf7efff9fbef3f00")) ?? Bytes()
+    assertEq(out.length, 2056)
+    assertEq(text(out.slice(0, 44)), "The quick brown fox jumps over the lazy dog.")
+    assertEq(out.slice(1800, 2056).toArray(), [i for i in [0, 255]])
+
+@test
+fn nothingAtAll()
+    assertEq((inflate(bytesOf("0300")) ?? Bytes.of([1])).length, 0)
+
+@test
+fn damagedDataIsAnError()
+    assertTrue(inflate(Bytes()).isErr())
+    assertTrue(inflate(bytesOf("cb48cdc9c957c8")).isErr())                  // cut short
+    assertTrue(inflate(Bytes.of([7])).isErr())                   // a block of kind 3
+    assertTrue(inflate(Bytes.of([1, 5, 0, 0, 0])).isErr())       // a stored block whose complement is wrong

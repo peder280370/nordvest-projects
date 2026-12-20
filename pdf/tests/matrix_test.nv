@@ -1,0 +1,24 @@
+import pdf.matrix
+import std.test
+
+@test
+fn aShiftMovesAPoint()
+    let m = Matrix.shift(10.0, -5.0)
+    assertEq(m.x(1.0, 2.0), 11.0)
+    assertEq(m.y(1.0, 2.0), -3.0)
+
+@test
+fn theFirstIsAppliedFirst()
+    // Twice as large and then moved, against moved and then twice as large.
+    let scale = Matrix(2.0, 0.0, 0.0, 2.0, 0.0, 0.0)
+    let move = Matrix.shift(10.0, 0.0)
+    assertEq(scale.followedBy(move).x(1.0, 0.0), 12.0)
+    assertEq(move.followedBy(scale).x(1.0, 0.0), 22.0)
+
+@test
+fn identityChangesNothing()
+    let m = Matrix(1.0, 2.0, 3.0, 4.0, 5.0, 6.0)
+    let same = m.followedBy(Matrix.identity())
+    assertEq([same.a, same.b, same.c, same.d, same.e, same.f], [1.0, 2.0, 3.0, 4.0, 5.0, 6.0])
+    assertEq(Matrix.of([1.0]).a, 1.0)
+    assertEq(Matrix(0.0, 3.0, -4.0, 0.0, 0.0, 0.0).height(), 4.0)

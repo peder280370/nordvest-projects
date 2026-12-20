@@ -1,0 +1,260 @@
+/**
+ * Inflate: reading the DEFLATE format (RFC 1951).
+ *
+ *     the bytes that were compressed     inflate(data)? → Bytes
+ *
+ * A stream is a run of blocks, each stored as it is, or coded with the fixed
+ * Huffman codes, or with codes of its own that the block begins with.
+ */
+
+import std.bytes
+
+// ── bits ──────────────────────────────────────────────────────────────────────
+
+/** Reads bytes a few bits at a time, the low bits of each byte first. */
+class BitReader(data: [int], start: int)
+    var next: int = start       // the index of the byte to read next
+    var held: int = 0           // bits read from the bytes and not yet taken
+    var count: int = 0          // how many bits `held` has
+    var short: bool = false     // set when more bits were asked for than there are
+
+    /** The next `n` bits as a number, the first bit read being the lowest. 0, and `short`, past the end. */
+    fn take(n: int) → int
+        while count < n
+            if next ≥ data.length
+                short = true
+                → 0
+            held = held | (data[next] << count)
+            next += 1
+            count += 8
+        let value = held & ((1 << n) - 1)
+        held = held >> n
+        count -= n
+        → value
+
+    /** Drops the bits left of the byte being read, so that the next read starts at a byte. */
+    fn toByte()
+        held = 0
+        count = 0
+
+// ── Huffman codes ─────────────────────────────────────────────────────────────
+
+/**
+ * A canonical Huffman code: `counts[n]` is how many symbols have a code of n
+ * bits, and `symbols` holds the symbols in the order of their codes.
+ */
+class Huffman(counts: [int], symbols: [int])
+
+/**
+ * The code that the lengths describe: `lengths[s]` is the number of bits of
+ * symbol s, 0 for a symbol that is not used.
+ *
+ * nil: the lengths ask for more codes of some length than there are.
+ */
+fn huffman(lengths: [int]) → Huffman?
+    var counts = [0 for i in [0, 15]]
+    for n in lengths
+        counts[n] += 1
+    counts[0] = 0
+    // More codes of a length than the bits allow is not a code at all.
+    var left = 1
+    for n in [1, 15]
+        left = left * 2 - counts[n]
+        if left < 0
+            → nil
+    var offsets = [0 for i in [0, 15]]
+    for n in [1, 14]
+        offsets[n + 1] = offsets[n] + counts[n]
+    var symbols = [0 for i in [0, lengths.length[]
+    for s in [0, lengths.length[
+        let n = lengths[s]
+        if n ≠ 0
+            symbols[offsets[n]] = s
+            offsets[n] += 1
+    → Huffman(counts, symbols)
+
+/** The next symbol of the code. -1 if the bits spell no symbol or run out. */
+fn decode(r: BitReader, h: Huffman) → int
+    var code = 0        // the bits read so far
+    var first = 0       // the first code of this length
+    var index = 0       // where the symbols of this length start
+    for n in [1, 15]
+        code = code | r.take(1)
+        if r.short
+            → -1
+        let count = h.counts[n]
+        if code - count < first
+            → h.symbols[index + (code - first)]
+        index += count
+        first = (first + count) << 1
+        code = code << 1
+    → -1
+
+// ── the tables of the format ──────────────────────────────────────────────────
+
+let LENGTH_BASE = [3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258]
+let LENGTH_EXTRA = [0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0]
+let DISTANCE_BASE = [1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577]
+let DISTANCE_EXTRA = [0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13]
+/** The order in which a block gives the lengths of its code-length code. */
+let CODE_LENGTH_ORDER = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15]
+
+/** The lengths of the fixed code for literals and lengths (RFC 1951, 3.2.6). */
+fn fixedLengths() → [int]
+    → [if s < 144 then 8 else if s < 256 then 9 else if s < 280 then 7 else 8 for s in [0, 287]]
+
+// ── blocks ────────────────────────────────────────────────────────────────────
+
+/** A stored block: a length, its complement, and that many bytes as they are. */
+fn stored(r: BitReader, out: [int]) → str?
+    r.toByte()
+    let length = r.take(16)
+    let complement = r.take(16)
+    if r.short
+        → "the data ends inside a stored block"
+    if length ≠ (complement ⊕ 0xFFFF)
+        → "a stored block's length does not match its complement"
+    for i in [0, length[
+        let byte = r.take(8)
+        if r.short
+            → "the data ends inside a stored block"
+        out.push(byte)
+    → nil
+
+/** The literals and copies of a block, up to its end-of-block symbol. */
+fn coded(r: BitReader, out: [int], literals: Huffman, distances: Huffman) → str?
+    while true
+        let symbol = decode(r, literals)
+        if symbol < 0
+            → "the data ends, or holds a code that means nothing, inside a block"
+        if symbol == 256
+            → nil
+        if symbol < 256
+            out.push(symbol)
+            continue
+        if let problem = copy(r, out, symbol, distances)
+            → problem
+    → nil
+
+/** A length symbol and the distance after it: that many bytes again, from that far back in the output. */
+fn copy(r: BitReader, out: [int], symbol: int, distances: Huffman) → str?
+    if symbol > 285
+        → "a length symbol above 285"
+    let length = LENGTH_BASE[symbol - 257] + r.take(LENGTH_EXTRA[symbol - 257])
+    let d = decode(r, distances)
+    if d < 0 ∨ d > 29
+        → "the data ends, or holds a distance that means nothing, inside a block"
+    let distance = DISTANCE_BASE[d] + r.take(DISTANCE_EXTRA[d])
+    if r.short
+        → "the data ends inside a block"
+    if distance > out.length
+        → "a copy reaches back {distance} bytes, before the start of the output"
+    // Byte by byte: a copy may overlap what it writes.
+    for i in [0, length[
+        out.push(out[out.length - distance])
+    → nil
+
+/** How often a code-length symbol above 15 repeats: 16 and 17 three times or more, 18 eleven or more. */
+fn repeats(r: BitReader, symbol: int) → int
+    match symbol
+        16: → 3 + r.take(2)
+        17: → 3 + r.take(3)
+        _: → 11 + r.take(7)
+
+/**
+ * The code lengths of a block's two codes, `total` of them, read with the code
+ * for code lengths: a symbol below 16 is a length, 16 repeats the one before,
+ * 17 and 18 are runs of zeros.
+ */
+fn codeLengths(r: BitReader, code: Huffman, total: int) → Result<[int]>
+    var lengths = [0 for i in [0, total[]
+    var at = 0
+    while at < total
+        let symbol = decode(r, code)
+        if symbol < 0
+            → Err("the data ends, or holds a code that means nothing, inside the header of a block")
+        if symbol == 16 ∧ at == 0
+            → Err("a block repeats a code length before giving one")
+        let value = if symbol < 16 then symbol else if symbol == 16 then lengths[at - 1] else 0
+        let times = if symbol < 16 then 1 else repeats(r, symbol)
+        if at + times > total
+            → Err("a block gives more code lengths than it stated")
+        for i in [at, at + times[
+            lengths[i] = value
+        at += times
+    → Ok(lengths)
+
+/** A block that begins with its own codes (RFC 1951, 3.2.7). */
+fn dynamic(r: BitReader, out: [int]) → str?
+    let literalCount = r.take(5) + 257
+    let distanceCount = r.take(5) + 1
+    let lengthCount = r.take(4) + 4
+    if r.short
+        → "the data ends inside the header of a block"
+    if literalCount > 286 ∨ distanceCount > 30
+        → "a block states more codes than the format has"
+
+    // The lengths of the two codes are themselves coded, with a code given first.
+    var first = [0 for i in [0, 18]]
+    for i in [0, lengthCount[
+        first[CODE_LENGTH_ORDER[i]] = r.take(3)
+    let lengthCode = huffman(first)
+    if lengthCode == nil
+        → "the code for code lengths is not a code"
+    match codeLengths(r, lengthCode, literalCount + distanceCount)
+        Err(e): → "{e}"
+        Ok(lengths): → ownCodes(r, out, lengths, literalCount)
+
+/** The rest of such a block, once the lengths of its codes are known: the first `literalCount` are for literals and lengths. */
+fn ownCodes(r: BitReader, out: [int], lengths: [int], literalCount: int) → str?
+    if r.short
+        → "the data ends inside the header of a block"
+    if lengths[256] == 0
+        → "a block has no code for its own end"
+    let literals = huffman(lengths[0, literalCount - 1])
+    let distances = huffman(lengths[literalCount, lengths.length - 1])
+    if literals == nil ∨ distances == nil
+        → "the codes of a block are not codes"
+    → coded(r, out, literals, distances)
+
+// ── the stream ────────────────────────────────────────────────────────────────
+
+/** What was read from a stream: the bytes it held, and the index of the first byte after it. */
+pub class Inflated(pub bytes: [int], pub end: int)
+
+/**
+ * The bytes that the DEFLATE stream starting at index `start` of `data` holds,
+ * and where the stream ends. For formats that wrap a stream, such as zlib.
+ *
+ * Err: the data is not a DEFLATE stream, or ends before the stream does.
+ */
+pub fn inflateFrom(data: [int], start: int) → Result<Inflated>
+    let r = BitReader(data, start)
+    var out: [int] = []
+    var last = false
+    while ¬last
+        last = r.take(1) == 1
+        let kind = r.take(2)
+        if r.short
+            → Err("inflate: the data ends where a block should begin")
+        if let problem = block(r, out, kind)
+            → Err("inflate: {problem}")
+    → Ok(Inflated(out, r.next))
+
+/** One block of the given kind: stored, with the fixed codes, or with its own. */
+fn block(r: BitReader, out: [int], kind: int) → str?
+    match kind
+        0: → stored(r, out)
+        1: → coded(r, out, huffman(fixedLengths())!, huffman([5 for i in [0, 29]])!)
+        2: → dynamic(r, out)
+        _: → "a block of a kind that does not exist"
+
+/**
+ * The bytes that a DEFLATE stream holds.
+ *
+ * Err: the data is not a DEFLATE stream, or ends before the stream does.
+ * aka: decompress, uncompress, unzip
+ */
+pub fn inflate(data: Bytes) → Result<Bytes>
+    let got = inflateFrom(data.toArray(), 0)?
+    → Ok(Bytes.of(got.bytes))

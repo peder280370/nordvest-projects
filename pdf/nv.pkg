@@ -1,0 +1,6 @@
+name = "pdf"
+version = "0.1.0"
+description = "Reads PDF files: the text of their pages"
+
+[dependencies]
+flate = { path = "../flate" }

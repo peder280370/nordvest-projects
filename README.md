@@ -1,0 +1,56 @@
+# Nordvest projects
+
+Test projects for [Nordvest](https://github.com/peder280370/nordvest-lang), written outside the
+compiler's repository. They are here to find out what it is like to write real programs and
+libraries in the language with an installed `nv`: packages, dependencies, tests and proofs.
+
+They are test material, not products. Each does a small part of its job, chosen to exercise the
+language and its tools.
+
+| Project | Kind | What it does | Depends on |
+|---|---|---|---|
+| [`flate`](flate) | library | Decompression: inflate (RFC 1951), the zlib format, Adler-32 | |
+| [`pdf`](pdf) | library | Reads PDF files: the text of their pages, for a small subset of the format | `flate` |
+| [`pdftext`](pdftext) | program | Prints the text of a PDF file | `pdf` |
+
+Each project is a Nordvest package: a directory with an `nv.pkg`, its sources in `src/` and its
+tests in `tests/`. They depend on each other by path, so they are meant to be checked out
+together, as they are here.
+
+## Using them
+
+You need `nv` on your `PATH`, which needs Java 25 and Clang; see
+[building Nordvest](https://github.com/peder280370/nordvest-lang/blob/main/docs/building.md).
+
+```
+cd pdftext
+nv run -- some.pdf        # build and run: the text of the file
+nv build                  # writes ./pdftext
+```
+
+In any of the three:
+
+```
+nv check                  # compile errors, without building
+nv test                   # the tests in tests/ and the examples in the sources
+```
+
+`flate` and `pdf` also have contracts that Lean proves (this needs
+[elan](https://github.com/leanprover/elan)):
+
+```
+cd flate && nv prove src/adler.nv
+cd pdf   && nv prove src/parser.nv && nv prove src/filters.nv
+```
+
+## What they are for
+
+- **A test of the toolchain.** Everything here is built with the released `nv`, not from inside
+  the compiler's checkout.
+- **A source of findings.** Errors and gaps met while writing these projects are recorded in the
+  compiler's [plan](https://github.com/peder280370/nordvest-lang/blob/main/docs/PLAN.txt)
+  (section 7), and many have already been fixed there.
+- **Evidence for the language's design.** Once the projects are complete their code is to be
+  read for what the language makes easy and what it makes clumsy, before anything is added to it.
+
+Each project's own README says what it covers and what it leaves out.

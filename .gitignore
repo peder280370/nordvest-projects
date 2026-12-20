@@ -1,0 +1,28 @@
+# What nv generates
+.nv-cache/
+.nv-packages/
+*.ll
+*.dSYM/
+
+# Built programs: `nv build` names the binary after the package and writes it where it was run
+/pdftext/pdftext
+/pdftext/pdftext.exe
+*.bin
+*.exe
+*.o
+*.obj
+*.a
+*.lib
+*.so
+*.dylib
+*.dll
+
+# Lean, from `nv prove --emit`
+*.lean
+.lake/
+
+# Editors and the operating system
+.DS_Store
+.idea/
+.vscode/
+*.iml

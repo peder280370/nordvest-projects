@@ -1,0 +1,35 @@
+import flate.zlib
+import flate.adler
+import std.bytes
+import std.encoding
+import std.test
+
+fn bytesOf(hex: str) → Bytes
+    → Bytes.of(Hex.decode(hex) ?? [])
+
+@test
+fn aStreamFromZlib()
+    let out = Zlib.decompress(bytesOf("78daf3cb2f4a294b2d2e51f01b6594280000fc8167b7")) ?? Bytes()
+    assertEq(out.toStr() ?? "", "Nordvest ".repeat(30))
+
+@test
+fn theChecksumIsChecked()
+    match Zlib.decompress(bytesOf("78daf3cb2f4a294b2d2e51f01b6594280000fc8167b6"))
+        Ok(b):  assertTrue(false)
+        Err(e): assertTrue("{e}".contains("checksum"))
+
+@test
+fn notZlib()
+    assertTrue(Zlib.decompress(Bytes.ofStr("plain text, not zlib")).isErr())
+    assertTrue(Zlib.decompress(Bytes()).isErr())
+
+@test
+fn whatIsStoredIsReadBack()
+    let small = Bytes.ofStr("stored, then read")
+    assertEq((Zlib.decompress(Zlib.store(small)) ?? Bytes()).toArray(), small.toArray())
+    assertEq((Zlib.decompress(Zlib.store(Bytes())) ?? Bytes.of([1])).length, 0)
+    // More than one stored block holds.
+    let large = Bytes.of([i % 251 for i in [0, 70000[])
+    let back = Zlib.decompress(Zlib.store(large)) ?? Bytes()
+    assertEq(back.length, 70000)
+    assertEq(adler32(back.toArray()), adler32(large.toArray()))

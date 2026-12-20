@@ -1,0 +1,50 @@
+/**
+ * Adler-32, the checksum at the end of a zlib stream (RFC 1950).
+ *
+ * Two sums modulo 65521, the largest prime below 2^16: `a` is one plus the sum
+ * of the bytes, `b` the sum of every value `a` has had.
+ */
+
+/** The modulus of both sums. */
+pub let ADLER_BASE = 65521
+
+/** The sum `a` after one more byte. */
+pub pure fn nextA(a: int, byte: int) → int
+    requires 0 ≤ a ∧ a < 65521
+    requires 0 ≤ byte ∧ byte ≤ 255
+    ensures 0 ≤ result ∧ result < 65521
+    example nextA(1, 97) == 98
+    example nextA(65520, 1) == 0
+    → (a + byte) % 65521
+
+/** The sum `b` after `a` has taken its new value. */
+pub pure fn nextB(b: int, a: int) → int
+    requires 0 ≤ b ∧ b < 65521
+    requires 0 ≤ a ∧ a < 65521
+    ensures 0 ≤ result ∧ result < 65521
+    example nextB(0, 98) == 98
+    → (b + a) % 65521
+
+/** The two sums as the checksum: `b` in the high 16 bits, `a` in the low. */
+pub pure fn combine(a: int, b: int) → int
+    requires 0 ≤ a ∧ a < 65521
+    requires 0 ≤ b ∧ b < 65521
+    ensures 0 ≤ result ∧ result < 4294967296
+    example combine(1, 0) == 1
+    → b * 65536 + a
+
+/**
+ * The Adler-32 checksum of bytes, each in [0, 255].
+ *
+ * panics: an element is outside [0, 255].
+ */
+pub fn adler32(bytes: [int]) → int
+    example adler32([]) == 1
+    example adler32([97]) == 0x00620062
+    example adler32("Wikipedia".bytes()) == 0x11E60398
+    var a = 1
+    var b = 0
+    for byte in bytes
+        a = nextA(a, byte)
+        b = nextB(b, a)
+    → combine(a, b)

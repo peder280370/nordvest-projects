@@ -1,0 +1,189 @@
+/**
+ * What the bytes of a shown string mean: the font's encoding (ISO 32000-1, 9.6 to 9.10).
+ *
+ *     a font of a page          Font.of(doc, fontDictionary)
+ *     the text of shown bytes   font.decode(bytes) → str
+ *
+ * A font with a ToUnicode map is read through it. Without one, each byte is a
+ * character of WinAnsiEncoding, which is right for most simple fonts and wrong
+ * for one with an encoding of its own.
+ */
+
+import pdf.objects
+import pdf.parser
+import pdf.document
+import std.encoding
+
+/** The character of a byte in WinAnsiEncoding (Windows-1252), as text; "" for a control character. */
+pub fn winAnsi(b: int) → str
+    example winAnsi(65) == "A"
+    example winAnsi(233) == "é"
+    example winAnsi(0x93) == "“"
+    example winAnsi(7) == ""
+    if b == 9 ∨ b == 10 ∨ b == 13
+        → " "
+    if b < 32
+        → ""
+    if b < 128 ∨ b ≥ 160
+        → "{b.toChar()}"
+    // 0x80 to 0x9F: where Windows-1252 differs from Latin-1.
+    let high = [0x20AC, 0, 0x201A, 0x0192, 0x201E, 0x2026, 0x2020, 0x2021, 0x02C6, 0x2030, 0x0160, 0x2039, 0x0152, 0, 0x017D, 0,
+                0, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013, 0x2014, 0x02DC, 0x2122, 0x0161, 0x203A, 0x0153, 0, 0x017E, 0x0178]
+    let code = high[b - 128]
+    → if code == 0 then "" else "{code.toChar()}"
+
+/** The number that bytes spell, most significant first. */
+pub pure fn codeOf(bytes: [int]) → int
+    example codeOf([1, 2]) == 258
+    example codeOf([]) == 0
+    var value = 0
+    for b in bytes
+        value = value * 256 + b
+    → value
+
+/** The text of UTF-16 bytes, most significant first, as a ToUnicode map writes its targets. "" if they are not UTF-16. */
+pub fn utf16Text(bytes: [int]) → str
+    example utf16Text([0, 65, 0, 66]) == "AB"
+    let units = [bytes[i] * 256 + bytes[i + 1] for i in [0, bytes.length - 1[ if i % 2 == 0]
+    → Utf16.decode(units) ?? ""
+
+/** A ToUnicode map: which text each character code of a font stands for. */
+pub class CMap(pub codeBytes: int, pub targets: [int: str])
+
+    /** The map that the text of a CMap stream describes: its `bfchar` and `bfrange` sections. */
+    pub static fn parse(data: [int]) → CMap
+        let reader = CMapReader()
+        let p = PdfParser(data)
+        while ¬p.atEnd()
+            if let o = p.next()
+                reader.take(o)
+        → CMap(max(1, reader.codeBytes), reader.targets)
+
+/** Reads a CMap: values pile up until the word that ends their section says what they were. */
+class CMapReader
+    var targets: [int: str] = [:]
+    var codeBytes: int = 0
+    var operands: [PdfObject] = []
+
+    fn take(o: PdfObject)
+        match o
+            PdfOperator(word):
+                section(word)
+                operands = []
+            _: operands.push(o)
+
+    fn section(end: str)
+        match end
+            "endcodespacerange": codeSpace()
+            "endbfchar": chars()
+            "endbfrange": ranges()
+            _: return
+
+    /** The bytes of operand i; none if it is not a string. */
+    fn bytesAt(i: int) → [int]
+        → bytesOf(operands[i]) ?? []
+
+    /** `<00> <FF>`: the length of the bounds is the number of bytes a code has. */
+    fn codeSpace()
+        for i in [0, operands.length[
+            codeBytes = max(codeBytes, bytesAt(i).length)
+
+    /** Pairs: a code and its text. */
+    fn chars()
+        for i in [0, operands.length ÷ 2[
+            targets[codeOf(bytesAt(2 * i))] = utf16Text(bytesAt(2 * i + 1))
+
+    /** Triples: the first code, the last, and where they lead. */
+    fn ranges()
+        for i in [0, operands.length ÷ 3[
+            range(codeOf(bytesAt(3 * i)), codeOf(bytesAt(3 * i + 1)), operands[3 * i + 2])
+
+    fn range(low: int, high: int, target: PdfObject)
+        // An array gives the text of each code.
+        let each = itemsOf(target)
+        for k in [0, each.length[
+            targets[low + k] = utf16Text(bytesOf(each[k]) ?? [])
+        // A string is the text of the first code; each next code is the next character.
+        let start = bytesOf(target) ?? []
+        if start.length < 2
+            return
+        let prefix = if start.length > 2 then start[0, start.length - 3] else []
+        let last = start[start.length - 2] * 256 + start[start.length - 1]
+        for code in [low, min(high, low + 65535)]
+            let unit = last + (code - low)
+            targets[code] = utf16Text(prefix + [(unit >> 8) & 255, unit & 255])
+
+/**
+ * The widths of a composite font's glyphs, from its `W` array: `c [w1 w2 …]` gives the widths
+ * of the codes from c on, and `first last w` one width to a run of codes.
+ */
+fn cidWidths(doc: Document, items: [PdfObject]) → [int: float]
+    var widths: [int: float] = [:]
+    var i = 0
+    while i + 1 < items.length
+        let first = intOf(doc.resolve(items[i])) ?? 0
+        let each = itemsOf(doc.resolve(items[i + 1]))
+        if each.length > 0
+            for k in [0, each.length[
+                widths[first + k] = numberOf(doc.resolve(each[k])) ?? 0.0
+            i += 2
+            continue
+        if i + 2 ≥ items.length
+            break
+        let last = intOf(doc.resolve(items[i + 1])) ?? first
+        for code in [first, min(last, first + 65535)]
+            widths[code] = numberOf(doc.resolve(items[i + 2])) ?? 0.0
+        i += 3
+    → widths
+
+/** The widths of a simple font's glyphs: its `Widths` array, which starts at the code `FirstChar`. */
+fn simpleWidths(doc: Document, font: PdfObject) → [int: float]
+    let first = intOf(doc.get(font, "FirstChar")) ?? 0
+    let each = itemsOf(doc.get(font, "Widths"))
+    var widths: [int: float] = [:]
+    for k in [0, each.length[
+        widths[first + k] = numberOf(doc.resolve(each[k])) ?? 0.0
+    → widths
+
+/** The font's ToUnicode map; an empty one, with codes of no bytes, if it has none. */
+fn toUnicode(doc: Document, font: PdfObject) → CMap
+    match doc.streamBytes(doc.get(font, "ToUnicode"))
+        Ok(bytes): → CMap.parse(bytes)
+        Err(e): → CMap(0, [:])
+
+/**
+ * A font as far as reading text needs it: how many bytes a character code has,
+ * what each code means, and how wide its glyph is, in thousandths of the font's size.
+ */
+pub class Font(map: CMap, pub wide: bool, widths: [int: float], defaultWidth: float)
+
+    /** The font that a font dictionary of a page's resources describes. */
+    pub static fn of(doc: Document, font: PdfObject) → Font
+        let map = toUnicode(doc, font)
+        // A composite font (Type0) has codes of two bytes, and keeps its widths in the font below it.
+        if nameOf(doc.get(font, "Subtype")) ≠ "Type0"
+            → Font(map, false, simpleWidths(doc, font), 500.0)
+        let below = itemsOf(doc.get(font, "DescendantFonts"))
+        let descendant = if below.length > 0 then doc.resolve(below[0]) else PdfNull
+        → Font(map, true, cidWidths(doc, itemsOf(doc.get(descendant, "W"))), numberOf(doc.get(descendant, "DW")) ?? 1000.0)
+
+    /** A font that says nothing: each byte is a character of WinAnsiEncoding, half as wide as the font is high. */
+    pub static fn plain() → Font
+        → Font(CMap(0, [:]), false, [:], 500.0)
+
+    /** The character codes that the bytes of a shown string hold. */
+    pub fn codes(bytes: [int]) → [int]
+        let size = max(if wide then 2 else 1, map.codeBytes)
+        → [codeOf(bytes[i, min(bytes.length, i + size) - 1]) for i in [0, bytes.length[ if i % size == 0]
+
+    /** The text of one character code: what the map says, or for a one-byte code it leaves out, WinAnsiEncoding. */
+    pub fn meaning(code: int) → str
+        → map.targets[code] ?? (if wide then "" else winAnsi(code))
+
+    /** The width of the glyph of a code, in thousandths of the font's size. */
+    pub fn width(code: int) → float
+        → widths[code] ?? defaultWidth
+
+    /** The text that the bytes of a shown string stand for in this font. */
+    pub fn decode(bytes: [int]) → str
+        → codes(bytes).map(c → meaning(c)).join("")

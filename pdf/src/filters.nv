@@ -1,0 +1,142 @@
+/**
+ * Stream filters: the encodings a stream's bytes may be in (ISO 32000-1, 7.4).
+ *
+ *     the bytes a stream holds    decoded(entries, data, resolve)? → [int]
+ *
+ * FlateDecode (with the PNG predictors), ASCIIHexDecode and ASCII85Decode are
+ * read; a stream in any other filter is an error that names it.
+ */
+
+import pdf.objects
+import pdf.parser
+import flate.zlib
+import std.bytes
+
+/** The bytes of `<hex digits>`, as ASCIIHexDecode writes them, up to `>`. */
+pub fn asciiHex(data: [int]) → [int]
+    example asciiHex("48 65 6C>".bytes()) == [72, 101, 108]
+    example asciiHex("4>".bytes()) == [64]
+    let end = find(data, [62], 0)
+    let digits = [hexValue(b) for b in (if end < 0 then data else data.take(end)) if hexValue(b) ≥ 0]
+    → hexPairs(digits)
+
+/** The bytes that ASCII85 text stands for: five characters for four bytes, `z` for four zeros, `~>` at the end. */
+pub fn ascii85(data: [int]) → [int]
+    example ascii85("87cURD]i,\"Ebo80~>".bytes()) == "Hello World!".bytes()
+    example ascii85("z~>".bytes()) == [0, 0, 0, 0]
+    var out: [int] = []
+    var group: [int] = []
+    for b in data
+        if b == 126
+            break
+        if b == 122 ∧ group.length == 0
+            group = [0, 0, 0, 0, 0]         // z: four zero bytes
+        else if 33 ≤ b ∧ b ≤ 117
+            group.push(b - 33)
+        if group.length == 5
+            out = out + bytes85(group, 4)
+            group = []
+    if group.length < 2
+        → out
+    // A short last group is padded with the highest digit, and gives one byte fewer than it has characters.
+    let padded = group + [84 for i in [group.length, 5[]
+    → out + bytes85(padded, group.length - 1)
+
+/** The first `count` of the four bytes that five base-85 digits spell. */
+fn bytes85(group: [int], count: int) → [int]
+    let value = group.reduce(0, (v, digit) → v * 85 + digit)
+    → [(value >> (24 - 8 * i)) & 255 for i in [0, count[]
+
+/** The predictor of PNG's Paeth filter: whichever of left, above and upper left is nearest to left + above - upper left. */
+pub pure fn paeth(left: int, above: int, upperLeft: int) → int
+    ensures result == left ∨ result == above ∨ result == upperLeft
+    example paeth(10, 20, 10) == 20
+    example paeth(5, 5, 5) == 5
+    let estimate = left + above - upperLeft
+    let dLeft = if estimate ≥ left then estimate - left else left - estimate
+    let dAbove = if estimate ≥ above then estimate - above else above - estimate
+    let dUpperLeft = if estimate ≥ upperLeft then estimate - upperLeft else upperLeft - estimate
+    if dLeft ≤ dAbove ∧ dLeft ≤ dUpperLeft
+        → left
+    if dAbove ≤ dUpperLeft
+        → above
+    → upperLeft
+
+/** What a PNG row filter of the given kind adds to a byte: nothing, the byte to the left, the one above, their mean, or Paeth's choice. */
+pub pure fn predicted(kind: int, left: int, above: int, upperLeft: int) → int
+    example predicted(1, 7, 8, 9) == 7
+    example predicted(3, 7, 8, 9) == 7
+    if kind == 1
+        → left
+    if kind == 2
+        → above
+    if kind == 3
+        → (left + above) ÷ 2
+    if kind == 4
+        → paeth(left, above, upperLeft)
+    → 0
+
+/**
+ * Undoes a PNG predictor (Predictor 10 to 15): each row of `width` bytes has a
+ * byte in front that says how the row was filtered; `step` is the bytes of one pixel.
+ */
+pub fn unpredict(data: [int], width: int, step: int) → [int]
+    requires width > 0 ∧ step > 0
+    var out: [int] = []
+    var previous = [0 for i in [0, width[]
+    // A row is its filter byte and `width` bytes; a short last row is left out.
+    for r in [0, data.length ÷ (width + 1)[
+        let at = r * (width + 1)
+        var row = [0 for i in [0, width[]
+        for i in [0, width[
+            let left = if i ≥ step then row[i - step] else 0
+            let upperLeft = if i ≥ step then previous[i - step] else 0
+            row[i] = (data[at + 1 + i] + predicted(data[at], left, previous[i], upperLeft)) & 255
+        out = out + row
+        previous = row
+    → out
+
+/** The whole number at `key` in the parameters of a filter, or `fallback`. */
+fn parameter(parms: PdfObject, key: str, fallback: int, resolve: (PdfObject) → PdfObject) → int
+    → intOf(resolve(entriesOf(parms)[key] ?? PdfNull)) ?? fallback
+
+/** FlateDecode: zlib, and then the predictor that the parameters name, if any. */
+fn flate(data: [int], parms: PdfObject, resolve: (PdfObject) → PdfObject) → Result<[int]>
+    let inflated = Zlib.decompress(Bytes.of(data))?
+    let predictor = parameter(parms, "Predictor", 1, resolve)
+    if predictor == 1
+        → Ok(inflated.toArray())
+    if predictor < 10
+        → Err("pdf: the TIFF predictor is not supported")
+    let colors = parameter(parms, "Colors", 1, resolve)
+    let bits = parameter(parms, "BitsPerComponent", 8, resolve)
+    let columns = parameter(parms, "Columns", 1, resolve)
+    → Ok(unpredict(inflated.toArray(), max(1, (columns * colors * bits + 7) ÷ 8), max(1, (colors * bits + 7) ÷ 8)))
+
+/** One filter undone. */
+fn unfiltered(name: str, data: [int], parms: PdfObject, resolve: (PdfObject) → PdfObject) → Result<[int]>
+    match name
+        "FlateDecode" | "Fl": → flate(data, parms, resolve)
+        "ASCIIHexDecode" | "AHx": → Ok(asciiHex(data))
+        "ASCII85Decode" | "A85": → Ok(ascii85(data))
+        _: → Err("pdf: the filter {name} is not supported")
+
+/**
+ * The bytes a stream holds, with the filters its dictionary names undone.
+ * `resolve` gives the object a reference stands for.
+ *
+ * Err: a filter is not one of those read here, or its data is damaged.
+ */
+pub fn decoded(entries: [str: PdfObject], data: [int], resolve: (PdfObject) → PdfObject) → Result<[int]>
+    // One filter by name, or an array of them, applied in order.
+    let filter = resolve(entries["Filter"] ?? PdfNull)
+    let names = [nameOf(resolve(f)) ?? "" for f in (if itemsOf(filter).length > 0 then itemsOf(filter) else [filter])]
+    // The parameters are one dictionary, or an array with one for each filter.
+    let parms = resolve(entries["DecodeParms"] ?? PdfNull)
+    var out = data
+    for i in [0, names.length[
+        if names[i] == ""
+            continue
+        let mine = if itemsOf(parms).length > i then resolve(itemsOf(parms)[i]) else parms
+        out = unfiltered(names[i], out, mine, resolve)?
+    → Ok(out)

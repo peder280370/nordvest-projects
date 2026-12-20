@@ -1,0 +1,68 @@
+/**
+ * pdftext: prints the text of a PDF file.
+ *
+ *     pdftext paper.pdf              the text of every page
+ *     pdftext --page 2 paper.pdf     of one page, counted from 1
+ *     pdftext --marks paper.pdf      with a line "--- page n ---" before each page
+ *     pdftext --info paper.pdf       the version, the page count, title and author
+ */
+
+import pdf
+import pdftext.options
+import std.process
+
+/** Says what went wrong, and ends with the status given. */
+fn fail(message: str, status: int)
+    eprintln("pdftext: {message}")
+    if status == 2
+        eprintln("usage: pdftext [--page n] [--marks] [--info] file.pdf")
+    exit(status)
+
+/** `--info`: what the file says about itself. */
+fn showInfo(doc: Pdf)
+    println("version: {doc.version}")
+    println("pages:   {doc.pageCount}")
+    if doc.title ≠ ""
+        println("title:   {doc.title}")
+    if doc.author ≠ ""
+        println("author:  {doc.author}")
+
+/** Prints the page at `index`, counted from 0. False, with the reason said, if it cannot be read. */
+fn showPage(doc: Pdf, index: int, marks: bool) → bool
+    if marks
+        println("--- page {index + 1} ---")
+    match doc.pageText(index)
+        Ok(text):
+            println(text)
+            → true
+        Err(e):
+            eprintln("pdftext: page {index + 1}: {e}")
+            → false
+
+/** Prints the pages asked for: one, or all with an empty line between them. The exit status. */
+fn showPages(doc: Pdf, options: Options) → int
+    if options.page > doc.pageCount
+        fail("there is no page {options.page}: the file has {doc.pageCount}", 1)
+    let wanted = if options.page > 0 then [options.page - 1] else [i for i in [0, doc.pageCount[]
+    var failures = 0
+    for index in wanted
+        if index > wanted[0] ∧ ¬options.marks
+            println("")
+        if ¬showPage(doc, index, options.marks)
+            failures += 1
+    → if failures == 0 then 0 else 1
+
+/** What the options ask of an opened file. */
+fn run(doc: Pdf, options: Options)
+    if options.info
+        showInfo(doc)
+    else
+        exit(showPages(doc, options))
+
+fn main()
+    let options = Options.parse(args())
+    if let problem = options.problem
+        fail(problem, 2)
+    match Pdf.open(options.path)
+        Err(e): fail("{e}", 1)
+        Ok(doc): run(doc, options)

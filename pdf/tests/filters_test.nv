@@ -1,0 +1,17 @@
+import pdf.filters
+import std.test
+
+@test
+fn pngPredictorRows()
+    // Rows of three bytes: as they are, plus the byte to the left, plus the byte above, and Paeth.
+    let data = [0, 10, 20, 30,   1, 1, 1, 1,   2, 1, 1, 1,   4, 1, 1, 1]
+    assertEq(unpredict(data, 3, 1), [10, 20, 30,   1, 2, 3,   2, 3, 4,   3, 4, 5])
+
+@test
+fn aShortLastRowIsLeftOut()
+    assertEq(unpredict([0, 1, 2, 0, 3], 2, 1), [1, 2])
+
+@test
+fn textEncodings()
+    assertEq(asciiHex("68 69>ignored".bytes()), "hi".bytes())
+    assertEq(ascii85("87cUR D]i,\"\nEbo80~>".bytes()), "Hello World!".bytes())

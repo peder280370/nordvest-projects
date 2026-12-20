@@ -1,0 +1,164 @@
+import pdf
+import flate.zlib
+import std.bytes
+import std.test
+
+// ── small PDF files, written object by object ──
+
+/** A PDF file under construction. Object 1 must be the catalog. */
+class PdfFile
+    var out: Bytes = Bytes.ofStr("%PDF-1.4\n")
+    var count: int = 0
+
+    /** Adds an object made of text, and gives its number. */
+    fn add(body: str) → int
+        count += 1
+        out.appendStr("{count} 0 obj\n{body}\nendobj\n")
+        → count
+
+    /** Adds a stream: `entries` is what its dictionary holds besides the length. */
+    fn addStream(entries: str, data: Bytes) → int
+        count += 1
+        out.appendStr("{count} 0 obj\n<< {entries} /Length {data.length} >>\nstream\n")
+        out.appendBytes(data)
+        out.appendStr("\nendstream\nendobj\n")
+        → count
+
+    /** The finished file; `extra` goes into the trailer. */
+    fn bytes(extra: str = "") → Bytes
+        let done = Bytes.of(out.toArray())
+        done.appendStr("trailer\n<< /Root 1 0 R /Size {count + 1} {extra} >>\n%%EOF\n")
+        → done
+
+/** A file of one page that shows `content`, in Helvetica as /F1. The content is object 4. */
+fn onePage(content: str) → PdfFile
+    let f = PdfFile()
+    f.add("<< /Type /Catalog /Pages 2 0 R >>")
+    f.add("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+    f.add("<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >> >> >>")
+    f.addStream("", Bytes.ofStr(content))
+    → f
+
+// ── the tests ──
+
+fn textIn(file: Bytes) → Result<str>
+    let doc = Pdf.parse(file)?
+    → doc.text()
+
+fn textOrError(file: Bytes) → str
+    match textIn(file)
+        Ok(text): → text
+        Err(e): → "error: {e}"
+
+@test
+fn aPageOfTwoLines()
+    let file = onePage("BT /F1 12 Tf 72 720 Td (Hello, World) Tj 0 -14 Td (Second line) Tj ET").bytes()
+    assertEq(textOrError(file), "Hello, World\nSecond line")
+    match Pdf.parse(file)
+        Ok(doc):
+            assertEq(doc.pageCount, 1)
+            assertEq(doc.version, "1.4")
+            assertEq(doc.title, "")
+        Err(e): assertTrue(false)
+
+@test
+fn compressedContent()
+    let f = PdfFile()
+    f.add("<< /Type /Catalog /Pages 2 0 R >>")
+    f.add("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+    f.add("<< /Type /Page /Parent 2 0 R /Contents 4 0 R >>")
+    f.addStream("/Filter /FlateDecode", Zlib.store(Bytes.ofStr("BT (packed) Tj ET")))
+    assertEq(textOrError(f.bytes()), "packed")
+
+@test
+fn contentInSeveralStreamsAndTwoFilters()
+    let f = PdfFile()
+    f.add("<< /Type /Catalog /Pages 2 0 R >>")
+    f.add("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+    f.add("<< /Type /Page /Parent 2 0 R /Contents [4 0 R 5 0 R] >>")
+    f.addStream("/Filter /ASCIIHexDecode", Bytes.ofStr("42 54 20 31 32 20 54 4C 20 28 6F 6E 65 29 20 54 6A>"))      // BT 12 TL (one) Tj
+    f.addStream("/Filter [/ASCII85Decode]", Bytes.ofStr("+<XW5+=M>UD^cf.C*5rE~>"))                // "  T* (two) Tj ET"
+    assertEq(textOrError(f.bytes()), "one\ntwo")
+
+@test
+fn pagesInATreeInheritTheirResources()
+    let f = PdfFile()
+    f.add("<< /Type /Catalog /Pages 2 0 R >>")
+    f.add("<< /Type /Pages /Kids [3 0 R 6 0 R] /Count 2 /Resources << /Font << /F1 9 0 R >> >> >>")
+    f.add("<< /Type /Pages /Parent 2 0 R /Kids [4 0 R] /Count 1 >>")
+    f.add("<< /Type /Page /Parent 3 0 R /Contents 5 0 R >>")
+    f.addStream("", Bytes.ofStr("BT /F1 10 Tf <0001> Tj ET"))
+    f.add("<< /Type /Page /Parent 2 0 R /Contents 7 0 R >>")
+    f.addStream("", Bytes.ofStr("BT /F1 10 Tf <00020003> Tj ET"))
+    f.add("null")
+    f.add("<< /Type /Font /Subtype /Type0 /ToUnicode 10 0 R >>")
+    f.addStream("", Bytes.ofStr("1 begincodespacerange <0000> <FFFF> endcodespacerange\n1 beginbfchar <0001> <00480069> endbfchar\n1 beginbfrange <0002> <0003> <03B1> endbfrange"))
+    match Pdf.parse(f.bytes())
+        Ok(doc):
+            assertEq(doc.pageCount, 2)
+            assertEq(doc.pageText(0) ?? "", "Hi")
+            assertEq(doc.pageText(1) ?? "", "αβ")
+            assertEq(doc.text() ?? "", "Hi\n\nαβ")
+        Err(e): assertEq("{e}", "")
+
+@test
+fn gapsAndMoves()
+    // A wide gap in TJ is a space, a small one is kerning; T* and ' go down by the leading that TL set.
+    assertEq(textOrError(onePage("BT /F1 12 Tf 14 TL [(Hel) -20 (lo) -300 (there)] TJ T* (next) Tj (last) ' ET").bytes()), "Hello there\nnext\nlast")
+    // The same height is the same line; text that brings its own space gets no second one.
+    assertEq(textOrError(onePage("BT 1 0 0 1 72 700 Tm (a) Tj 1 0 0 1 90 700 Tm (b) Tj 1 0 0 1 99 700 Tm ( c) Tj 1 0 0 1 72 680 Tm (d) Tj ET").bytes()), "a b c\nd")
+
+@test
+fn everyGlyphPlacedByItself()
+    // As some programs write a page: one Td and one Tj for each glyph, and a text object for each word.
+    // A glyph that starts where the last one ended is the same word; the page's matrix scales both.
+    let word1 = "BT /F1 12 Tf 1 0 0 -1 0 0 Tm 0 -13 Td (H) Tj 6 0 Td (i) Tj ET"
+    let word2 = "BT /F1 12 Tf 1 0 0 -1 0 0 Tm 16 -13 Td (y) Tj 6 0 Td (o) Tj ET"
+    assertEq(textOrError(onePage("{word1} {word2}").bytes()), "Hi yo")
+    assertEq(textOrError(onePage("q 3 0 0 3 10 10 cm {word1} {word2} Q").bytes()), "Hi yo")
+
+@test
+fn charactersOutsideAscii()
+    // WinAnsiEncoding: \351 is é, \223 and \224 are the curly quotes.
+    assertEq(textOrError(onePage("BT (caf\\351 \\223so\\224) Tj ET").bytes()), "café “so”")
+
+@test
+fn anImageInThePageIsSkipped()
+    assertEq(textOrError(onePage("BT (before) Tj ET BI /W 1 /H 1 ID (Tj) ET \\ EI BT 0 -10 Td (after) Tj ET").bytes()), "before\nafter")
+
+@test
+fn informationAboutTheFile()
+    let f = onePage("BT (x) Tj ET")
+    f.add("<< /Title <FEFF005400ED00740075006C006F> /Author (A. Writer) >>")
+    match Pdf.parse(f.bytes("/Info 5 0 R"))
+        Ok(doc):
+            assertEq(doc.title, "Título")
+            assertEq(doc.author, "A. Writer")
+        Err(e): assertEq("{e}", "")
+
+@test
+fn objectsInsideAnObjectStream()
+    // The page tree and the page are objects 2 and 3, kept in the stream that is object 2 of the file.
+    let inner = "2 0 3 48 << /Type /Pages /Kids [3 0 R] /Count 1 >>       << /Type /Page /Parent 2 0 R /Contents 4 0 R >>"
+    let f = PdfFile()
+    f.add("<< /Type /Catalog /Pages 2 0 R >>")
+    let file = Bytes.of(f.bytes().toArray()[0, 49])       // the header and object 1, without the trailer
+    let body = Bytes.ofStr("5 0 obj\n<< /Type /ObjStm /N 2 /First 9 /Length {inner.length} >>\nstream\n{inner}\nendstream\nendobj\n4 0 obj\n<< /Length 16 >>\nstream\nBT (inside) Tj ET\nendstream\nendobj\ntrailer\n<< /Root 1 0 R >>\n")
+    file.appendBytes(body)
+    assertEq(textOrError(file), "inside")
+
+@test
+fn whatIsNotAPdf()
+    assertEq(textOrError(Bytes.ofStr("just some text")), "error: pdf: not a PDF file: there is no %PDF- at its start")
+    assertEq(textOrError(Bytes.ofStr("%PDF-1.4\nnothing follows")), "error: pdf: the file holds no objects")
+    assertEq(textOrError(onePage("BT (x) Tj ET").bytes("/Encrypt 9 0 R")), "error: pdf: the file is encrypted, which is not supported")
+    assertTrue(Pdf.open("no/such/file.pdf").isErr())
+
+@test
+fn aFilterThatIsNotRead()
+    let f = PdfFile()
+    f.add("<< /Type /Catalog /Pages 2 0 R >>")
+    f.add("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+    f.add("<< /Type /Page /Parent 2 0 R /Contents 4 0 R >>")
+    f.addStream("/Filter /LZWDecode", Bytes.ofStr("xx"))
+    assertEq(textOrError(f.bytes()), "error: pdf: the filter LZWDecode is not supported")
