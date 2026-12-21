@@ -50,7 +50,7 @@ Each project is a package: a directory with an `nv.pkg`.
 
 ```
 pdf/
-    nv.pkg              name, version, [dependencies] by path
+    nv.pkg              name, version, license, [dependencies] by path or from git
     src/                the modules: src/fonts.nv is pdf.fonts, src/pdf.nv is pdf
     tests/              files with @test functions; no module of the package
 ```
@@ -112,5 +112,7 @@ What is in each:
 
 - `pdf` reads simple fonts as WinAnsiEncoding whatever they say, and gets nothing from fonts of
   two-byte codes without a ToUnicode map. Encrypted files are refused with an error.
-- The projects depend on each other by path. Dependencies by version, from git, are the next
-  step of the compiler's plan (M12 step 4).
+- The projects depend on each other by path, and each is tagged `<project>/v<version>` so that a
+  package elsewhere can depend on it from git (`nv pkg add pdf --git <url> --dir pdf`). A release
+  is a new `version` in the project's `nv.pkg` and that tag on the commit. None states a
+  `license` yet.

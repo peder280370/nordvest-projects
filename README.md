@@ -43,6 +43,19 @@ cd flate && nv prove src/adler.nv
 cd pdf   && nv prove src/parser.nv && nv prove src/filters.nv
 ```
 
+## Depending on one from another package
+
+Each project is tagged with its version, `<project>/v<version>`, so a package anywhere can
+depend on one from git:
+
+```
+nv pkg add pdf --git https://github.com/peder280370/nordvest-projects --dir pdf
+```
+
+That writes `pdf = { git = "…", version = "0.1.0", dir = "pdf" }` into `nv.pkg`, fetches it
+(and `flate`, which it needs) and writes `nv.lock`, the list of what the build holds. Here the
+projects depend on each other by path, so a release of one is a tag on a commit of them all.
+
 ## What they are for
 
 - **A test of the toolchain.** Everything here is built with the released `nv`, not from inside
