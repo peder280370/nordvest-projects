@@ -1,0 +1,248 @@
+/**
+ * The kernel: the light that arrives along one path from the eye into the scene.
+ *
+ *     radiance(shapes, materials, view, x, y, width, height, sample)   → red, green, blue
+ *
+ * Everything here runs inside a `gpu` expression (`render`), so it computes with
+ * numbers and vectors of four floats only, and reads the scene from Buffers as
+ * `Scene.pack` lays it out:
+ *
+ *     shapes[2 * i]          a point and the kind of shape    (x, y, z, kind)
+ *     shapes[2 * i + 1]      a second point and a radius      (x, y, z, radius)
+ *     materials[2 * i]       a colour and the kind of material
+ *     materials[2 * i + 1]   a second colour and one number of the material
+ *     view[0 .. 7]           the camera and the sky (`Camera.rows`)
+ *
+ * A path is followed for up to DEPTH surfaces. At each, the material chooses
+ * one direction to go on in, by chance, so a picture is the mean of many paths.
+ */
+
+/** The kinds of shape, as `shapes[2 * i][3]` says them. */
+pub let SPHERE = 0.0
+pub let PLANE = 1.0
+pub let BOX = 2.0
+
+/** The kinds of material, as `materials[2 * i][3]` says them. */
+pub let MATTE = 0.0
+pub let METAL = 1.0
+pub let GLASS = 2.0
+pub let LAMP = 3.0
+pub let CHECKER = 4.0
+
+/** How many surfaces a path may meet. */
+let DEPTH = 12
+/** Nearer than this to where a path set out is the surface it left. */
+let NEAR = 0.001
+let FAR = 1.0e30
+
+// ── chance ───────────────────────────────────────────────────────────────
+
+/** The next state of the generator: a step of Knuth's linear congruential generator, wrapping. */
+fn step(seed: int) → int
+    → seed * 6364136223846793005 + 1442695040888963407
+
+/** The `k`th number in [0, 1[ that the state `seed` gives. */
+fn draw(seed: int, k: int) → float
+    let a = step(seed + k * 7046029254386353131)
+    let b = step(a ⊕ (a >> 32))
+    → ((b >> 40) & 16777215) / 16777216.0
+
+/** A direction of length 1, each as likely as any other. */
+fn anyDirection(seed: int, k: int) → f64x4
+    let turn = 2.0 * π * draw(seed, k)
+    let z = 2.0 * draw(seed, k + 1) - 1.0
+    let r = sqrt(1.0 - z * z)
+    → f64x4(r * cos(turn), r * sin(turn), z, 0.0)
+
+// ── vectors ──────────────────────────────────────────────────────────────
+
+fn dot3(a: f64x4, b: f64x4) → float
+    → a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+
+fn unit3(a: f64x4) → f64x4
+    → a * (1.0 / sqrt(dot3(a, a)))
+
+fn positive(x: float) → float
+    → if x < 0.0 then -x else x
+
+fn least(a: float, b: float) → float
+    → if a < b then a else b
+
+fn most(a: float, b: float) → float
+    → if a > b then a else b
+
+/** The direction `d` takes off a mirror that faces along `n`. */
+fn mirrored(d: f64x4, n: f64x4) → f64x4
+    → d - n * (2.0 * dot3(d, n))
+
+// ── where a ray meets a shape ────────────────────────────────────────────
+
+/** How far along the ray from `o` in the direction `d` the first of two crossings lies; negative for neither. */
+fn firstOf(near: float, far: float) → float
+    if near > NEAR
+        → near
+    → if far > NEAR then far else -1.0
+
+fn hitSphere(center: f64x4, radius: float, o: f64x4, d: f64x4) → float
+    let oc = o - center
+    let b = dot3(oc, d)
+    let disc = b * b - dot3(oc, oc) + radius * radius
+    if disc < 0.0
+        → -1.0
+    let root = sqrt(disc)
+    → firstOf(-b - root, -b + root)
+
+fn hitPlane(point: f64x4, normal: f64x4, o: f64x4, d: f64x4) → float
+    let facing = dot3(normal, d)
+    if positive(facing) < 1.0e-7
+        → -1.0
+    let t = dot3(point - o, normal) / facing
+    → if t > NEAR then t else -1.0
+
+/** The ray is inside the box between its last entry through a pair of sides and its first exit. */
+fn hitBox(low: f64x4, high: f64x4, o: f64x4, d: f64x4) → float
+    var enter = -FAR
+    var leave = FAR
+    for axis in [0, 3[
+        let along = if positive(d[axis]) < 1.0e-9 then 1.0e-9 else d[axis]
+        let a = (low[axis] - o[axis]) / along
+        let b = (high[axis] - o[axis]) / along
+        enter = most(enter, least(a, b))
+        leave = least(leave, most(a, b))
+    if enter > leave
+        → -1.0
+    → firstOf(enter, leave)
+
+/** How far along the ray the shape of rows `a` and `b` is met; negative if it is not. */
+fn hit(a: f64x4, b: f64x4, o: f64x4, d: f64x4) → float
+    if a[3] == SPHERE
+        → hitSphere(a, b[3], o, d)
+    if a[3] == PLANE
+        → hitPlane(a, b, o, d)
+    → hitBox(a, b, o, d)
+
+/** The index of the shape the ray meets first; -1 if it meets none. */
+fn nearest(shapes: Buffer<f32x4>, o: f64x4, d: f64x4) → int
+    var best = FAR
+    var which = -1
+    for i in [0, shapes.length ÷ 2[
+        let t = hit(shapes[2 * i], shapes[2 * i + 1], o, d)
+        if t > 0.0 ∧ t < best
+            best = t
+            which = i
+    → which
+
+/** The side of a box that `p` lies on, as the direction it faces. */
+fn boxNormal(low: f64x4, high: f64x4, p: f64x4) → f64x4
+    var gap = FAR
+    var axis = 0
+    var sign = 1.0
+    for k in [0, 3[
+        let toLow = positive(p[k] - low[k])
+        let toHigh = positive(p[k] - high[k])
+        if least(toLow, toHigh) < gap
+            gap = least(toLow, toHigh)
+            axis = k
+            sign = if toLow < toHigh then -1.0 else 1.0
+    → f64x4(if axis == 0 then sign else 0.0, if axis == 1 then sign else 0.0, if axis == 2 then sign else 0.0, 0.0)
+
+/** The direction the surface of a shape faces at the point `p` on it, of length 1. */
+fn normalAt(a: f64x4, b: f64x4, p: f64x4) → f64x4
+    if a[3] == SPHERE
+        → unit3(p - a)
+    if a[3] == PLANE
+        → unit3(b)
+    → boxNormal(a, b, p)
+
+// ── what a surface does with a ray ───────────────────────────────────────
+
+/** How much a clear surface mirrors at this angle: Schlick's approximation. */
+fn mirrorShare(cosine: float, ratio: float) → float
+    let r = (1.0 - ratio) / (1.0 + ratio)
+    → r * r + (1.0 - r * r) * (1.0 - cosine)^5
+
+/** Through glass or off it. `n` faces the ray, and `ratio` is the index it leaves over the one it enters. */
+fn throughGlass(d: f64x4, n: f64x4, ratio: float, chance: float) → f64x4
+    let cosine = least(-dot3(d, n), 1.0)
+    let sine = sqrt(most(0.0, 1.0 - cosine * cosine))
+    if ratio * sine > 1.0 ∨ mirrorShare(cosine, ratio) > chance
+        → mirrored(d, n)
+    let across = (d + n * cosine) * ratio
+    → across - n * sqrt(positive(1.0 - dot3(across, across)))
+
+/**
+ * The direction a ray that arrives along `d` goes on in, from a surface of the
+ * given kind that faces along `n`. The fourth lane is -1 where the ray ends.
+ */
+fn onward(kind: float, d: f64x4, n: f64x4, number: float, seed: int) → f64x4
+    let front = dot3(d, n) < 0.0
+    let facing = if front then n else n * -1.0
+    if kind == GLASS
+        → unit3(throughGlass(d, facing, if front then 1.0 / number else number, draw(seed, 5)))
+    if kind == METAL
+        let out = unit3(mirrored(d, facing) + anyDirection(seed, 6) * number)
+        → if dot3(out, facing) > 0.0 then out else f64x4(0.0, 0.0, 0.0, -1.0)
+    // Matte: more light leaves straight out than along the surface.
+    → unit3(facing + anyDirection(seed, 6) * 0.999)
+
+/** The part of the light that a surface passes on, at the point `p`. */
+fn tint(m: f64x4, other: f64x4, p: f64x4) → f64x4
+    if m[3] == GLASS
+        → f64x4(1.0, 1.0, 1.0, 0.0)
+    if m[3] ≠ CHECKER
+        → m
+    let square = floor(p[0] + 1000.0).toInt() + floor(p[2] + 1000.0).toInt()
+    → if square % 2 == 0 then m else other
+
+/** The light of the sky in the direction `d`: `view[6]` at the horizon and below, `view[7]` overhead. */
+fn sky(view: Buffer<f32x4>, d: f64x4) → f64x4
+    let up = sqrt(most(0.0, d[1]))
+    → view[6] * (1.0 - up) + view[7] * up
+
+/** The brightest of red, green and blue. */
+fn brightest(c: f64x4) → float
+    → most(c[0], most(c[1], c[2]))
+
+// ── a path ───────────────────────────────────────────────────────────────
+
+/** The ray's origin for the picture point (`x`, `y`): on the lens, which is a disc. */
+fn onLens(view: Buffer<f32x4>, seed: int) → f64x4
+    let turn = 2.0 * π * draw(seed, 3)
+    let r = sqrt(draw(seed, 4))
+    → view[0] + view[4] * (r * cos(turn)) + view[5] * (r * sin(turn))
+
+/**
+ * The light that reaches the eye along one path through the picture point
+ * (`x`, `y`) of a picture `width` by `height`. `sample` numbers the path:
+ * each number gives another path, and the same number the same one.
+ */
+pub fn radiance(shapes: Buffer<f32x4>, materials: Buffer<f32x4>, view: Buffer<f32x4>, x: int, y: int, width: int, height: int, sample: int) → f64x4
+    var seed = step(step(x * 9781 + y * 6271) + sample * 26699)
+    let across = (x + draw(seed, 1)) / width
+    let down = (y + draw(seed, 2)) / height
+    var origin = onLens(view, seed)
+    var direction = unit3(view[1] + view[2] * across + view[3] * down - origin)
+    var through = f64x4(1.0, 1.0, 1.0, 0.0)
+    var light = f64x4(0.0, 0.0, 0.0, 0.0)
+    for bounce in [0, DEPTH[
+        seed = step(seed)
+        let which = nearest(shapes, origin, direction)
+        if which < 0
+            → light + through * sky(view, direction)
+        let a = shapes[2 * which]
+        let b = shapes[2 * which + 1]
+        let m = materials[2 * which]
+        let other = materials[2 * which + 1]
+        if m[3] == LAMP
+            → light + through * m
+        let p = origin + direction * hit(a, b, origin, direction)
+        let out = onward(m[3], direction, normalAt(a, b, p), other[3], seed)
+        through = through * tint(m, other, p)
+        // A path that carries little light is ended by chance, and one that goes on carries more to make up.
+        let keep = if bounce < 3 then 1.0 else least(1.0, brightest(through))
+        if out[3] < 0.0 ∨ draw(seed, 8) ≥ keep
+            → light
+        through = through * (1.0 / keep)
+        origin = p
+        direction = out
+    → light

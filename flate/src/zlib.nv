@@ -3,12 +3,14 @@
  * Adler-32 checksum of the uncompressed bytes behind.
  *
  *     read                    Zlib.decompress(data)? → Bytes
+ *     write                   Zlib.compress(data) → Bytes
  *     write, uncompressed     Zlib.store(data) → Bytes
  */
 
 import std.bytes
 import flate.adler
 import flate.inflate
+import flate.deflate
 
 /** The zlib format. */
 pub class Zlib
@@ -36,6 +38,19 @@ pub class Zlib
         if stated ≠ found
             → Err("zlib: the checksum is {stated} and the bytes give {found}")
         → Ok(Bytes.of(got.bytes))
+
+    /**
+     * The bytes as a zlib stream, compressed; stored as they are where
+     * compression would make them longer.
+     *
+     * aka: deflate, zip
+     */
+    pub static fn compress(data: Bytes) → Bytes
+        let out = Bytes.of([0x78, 0x9C])
+        out.appendBytes(deflate(data))
+        out.appendU32(adler32(data.toArray()))
+        let plain = Zlib.store(data)
+        → if out.length < plain.length then out else plain
 
     /**
      * A zlib stream that holds the bytes as they are, in stored blocks: valid

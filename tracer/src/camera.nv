@@ -1,0 +1,43 @@
+/**
+ * The eye a scene is seen through.
+ *
+ *     let camera = Camera.build
+ *         from     = Vec3(13.0, 2.0, 3.0)
+ *         at       = Vec3(0.0, 0.0, 0.0)
+ *         fov      = 20.0
+ *         aperture = 0.1
+ */
+
+import tracer.vec
+
+/**
+ * A camera at `from`, looking at `at`. `fov` is the angle it sees from top to
+ * bottom, in degrees. `aperture` is the width of its lens: 0 keeps everything
+ * sharp, and a wider lens keeps sharp only what is `focus` away (0: as far as `at`).
+ */
+@builder
+pub class Camera(pub from: Vec3, pub at: Vec3, pub up: Vec3 = Vec3(0.0, 1.0, 0.0), pub fov: float = 40.0,
+                 pub aperture: float = 0.0, pub focus: float = 0.0)
+    requires fov > 0.0 ∧ fov < 180.0
+    requires aperture ≥ 0.0 ∧ focus ≥ 0.0
+
+    /** How far away the camera is sharp. */
+    pub fn focusDistance → float
+        → if focus > 0.0 then focus else (at - from).length
+
+    /**
+     * The camera as the kernel reads it, for a picture `aspect` times as wide
+     * as it is high: where the eye is; the top left corner of the plane that
+     * is in focus; that plane's width and its height, downwards; and the two
+     * directions across the lens, as long as its radius.
+     */
+    pub fn rows(aspect: float) → [Vec3]
+        requires aspect > 0.0
+        let distance = focusDistance
+        let high = 2.0 * tan(fov * π / 360.0) * distance
+        let wide = high * aspect
+        let back = (from - at).unit()
+        let right = up.cross(back).unit()
+        let above = back.cross(right)
+        let corner = from - back * distance - right * (wide / 2.0) + above * (high / 2.0)
+        → [from, corner, right * wide, above * -high, right * (aperture / 2.0), above * (aperture / 2.0)]

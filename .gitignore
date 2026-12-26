@@ -7,6 +7,9 @@
 # Built programs: `nv build` names the binary after the package and writes it where it was run
 /pdftext/pdftext
 /pdftext/pdftext.exe
+/tracer/tracer
+/tracer/tracer.exe
+/tracer/*.png
 *.bin
 *.exe
 *.o

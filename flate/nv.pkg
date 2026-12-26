@@ -1,5 +1,5 @@
 name = "flate"
 version = "0.1.0"
-description = "Inflate (RFC 1951), the zlib format (RFC 1950) and Adler-32"
+description = "Deflate and inflate (RFC 1951), the zlib format (RFC 1950) and Adler-32"
 
 [dependencies]

@@ -1,0 +1,67 @@
+import tracer.vec
+import tracer.shapes
+import tracer.camera
+import tracer.scene
+import tracer.render
+import std.test
+
+fn camera() → Camera
+    → Camera.build
+        from = Vec3(0.0, 0.0, 5.0)
+        at   = Vec3(0.0, 0.0, 0.0)
+        fov  = 40.0
+
+/** The mean of red, green and blue over the picture, each in [0, 255]. */
+fn mean(picture: Buffer<i32>) → float
+    let total = ∑ p ∈ picture.toArray(): (p >> 16) + ((p >> 8) & 255) + (p & 255)
+    → total / (3.0 * picture.length)
+
+@test
+fn anEmptySkyIsTheSkysColour()
+    // One shape, behind the camera: every path leaves for a sky that is the same grey everywhere.
+    let scene = Scene(camera(), Color.grey(0.25), Color.grey(0.25))
+    scene.add(Sphere(Vec3(0.0, 0.0, 50.0), 1.0, Matte(Color.grey(0.5))))
+    let film = Renderer(16, 8).render(scene, 4)
+    let middle = film.sum[4 * 16 + 8]
+    assertEq([middle[0], middle[1], middle[2]], [1.0, 1.0, 1.0])
+    assertEq(film.picture().length, 16 * 8)
+
+@test
+fn aLampIsAsBrightAsItsPower()
+    // The whole view is a lamp: the light of a path is the lamp's colour times its power.
+    let black = Color.grey(0.0)
+    let scene = Scene(camera(), black, black)
+    scene.add(Plane(Vec3(0.0, 0.0, 0.0), Vec3(0.0, 0.0, 1.0), Lamp(Color(1.0, 0.5, 0.25), 2.0)))
+    let film = Renderer(8, 8).render(scene, 2)
+    let corner = film.sum[0]
+    assertEq([corner[0], corner[1], corner[2]], [4.0, 2.0, 1.0])
+
+@test
+fn aWhiteRoomReturnsLessLightThanItsLampGives()
+    // A matte ball in front of a lamp that fills the view behind it: darker than the lamp, and not black.
+    let black = Color.grey(0.0)
+    let scene = Scene(camera(), black, black)
+    scene.add(Plane(Vec3(0.0, 0.0, 9.0), Vec3(0.0, 0.0, -1.0), Lamp(Color.grey(1.0), 1.0)))
+    scene.add(Sphere(Vec3(0.0, 0.0, 0.0), 1.0, Matte(Color.grey(0.5))))
+    let film = Renderer(32, 32).render(scene, 64)
+    let middle = film.sum[16 * 32 + 16]
+    let level = middle[0] / 64.0
+    assertTrue(level > 0.05 ∧ level < 0.6)
+
+@test
+fn thePictureIsTheSameOnEveryRun()
+    let scene = Scene(camera())
+    scene.add(Sphere(Vec3(0.0, 0.0, 0.0), 1.0, Glass(1.5)))
+    scene.add(Plane(Vec3(0.0, -1.0, 0.0), Vec3(0.0, 1.0, 0.0), Checker(Color.grey(0.9), Color.grey(0.2))))
+    let first = Renderer(48, 32).render(scene, 16).picture()
+    let second = Renderer(48, 32, 4).render(scene, 16).picture()
+    // In passes of 8 or of 4, the paths are the same paths.
+    assertEq(first.toArray(), second.toArray())
+    assertTrue(mean(first) > 20.0 ∧ mean(first) < 250.0)
+
+@test
+fn moreExposureIsBrighter()
+    let scene = Scene(camera(), Color.grey(0.2), Color.grey(0.2))
+    scene.add(Sphere(Vec3(0.0, 0.0, 0.0), 1.0, Matte(Color.grey(0.5))))
+    let film = Renderer(16, 16).render(scene, 8)
+    assertTrue(mean(film.picture(2.0)) > mean(film.picture(1.0)))

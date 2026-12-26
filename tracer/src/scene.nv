@@ -1,0 +1,89 @@
+/**
+ * A scene: shapes, a camera and a sky.
+ *
+ *     let scene = Scene(camera)
+ *     scene.add(Sphere(Vec3(0.0, 1.0, 0.0), 1.0, Glass(1.5)))
+ *     scene.add(Plane(Vec3(0.0, 0.0, 0.0), Vec3(0.0, 1.0, 0.0), Matte(Color.grey(0.5))))
+ *     let packed = scene.pack(16.0 / 9.0)        // as the kernel reads it
+ */
+
+import tracer.vec
+import tracer.shapes
+import tracer.camera
+import tracer.trace
+
+/** A scene as the kernel reads it: see `trace` for what the rows hold. */
+pub class Packed(pub shapes: Buffer<f32x4>, pub materials: Buffer<f32x4>, pub view: Buffer<f32x4>)
+
+/** Writes the two rows of shape `i`: its kind and its numbers. */
+fn putShape(rows: Buffer<f32x4>, i: int, shape: Shape)
+    match shape
+        Sphere(c, radius, _):
+            rows[2 * i] = point(c, SPHERE)
+            rows[2 * i + 1] = f64x4(0.0, 0.0, 0.0, radius)
+        Plane(p, normal, _):
+            rows[2 * i] = point(p, PLANE)
+            rows[2 * i + 1] = point(normal.unit(), 0.0)
+        Box(low, high, _):
+            rows[2 * i] = point(low, BOX)
+            rows[2 * i + 1] = point(high, 0.0)
+
+fn materialOf(shape: Shape) → Material
+    match shape
+        Sphere(_, _, m): → m
+        Plane(_, _, m):  → m
+        Box(_, _, m):    → m
+
+/** Writes the two rows of the material of shape `i`. */
+fn putMaterial(rows: Buffer<f32x4>, i: int, material: Material)
+    match material
+        Matte(c):
+            rows[2 * i] = tone(c, MATTE)
+        Checker(a, b):
+            rows[2 * i] = tone(a, CHECKER)
+            rows[2 * i + 1] = tone(b, 0.0)
+        Metal(c, fuzz):
+            rows[2 * i] = tone(c, METAL)
+            rows[2 * i + 1] = f64x4(0.0, 0.0, 0.0, fuzz)
+        Glass(index):
+            rows[2 * i] = tone(Color.grey(1.0), GLASS)
+            rows[2 * i + 1] = f64x4(0.0, 0.0, 0.0, index)
+        Lamp(c, power):
+            rows[2 * i] = tone(c * power, LAMP)
+
+fn point(v: Vec3, w: float) → f64x4
+    → f64x4(v.x, v.y, v.z, w)
+
+fn tone(c: Color, w: float) → f64x4
+    → f64x4(c.r, c.g, c.b, w)
+
+/**
+ * Shapes seen through `camera` under a sky that is `horizon` at eye level and
+ * below, and `zenith` overhead. A black sky leaves the lamps as the only light.
+ */
+pub class Scene(pub camera: Camera, pub horizon: Color = Color(1.0, 1.0, 1.0), pub zenith: Color = Color(0.5, 0.7, 1.0))
+    var held: [Shape] = []
+
+    /** Puts a shape into the scene. */
+    pub fn add(shape: Shape)
+        held.push(shape)
+
+    /** The shapes, in the order they were added. */
+    pub fn shapes → [Shape]
+        → held
+
+    /** The scene as Buffers, for a picture `aspect` times as wide as it is high. */
+    pub fn pack(aspect: float) → Packed
+        requires aspect > 0.0
+        requires held.length > 0
+        let shapeRows = Buffer<f32x4>(2 * held.length)
+        let materialRows = Buffer<f32x4>(2 * held.length)
+        for (i, shape) in held.enumerate()
+            putShape(shapeRows, i, shape)
+            putMaterial(materialRows, i, materialOf(shape))
+        let view = Buffer<f32x4>(8)
+        for (i, row) in camera.rows(aspect).enumerate()
+            view[i] = point(row, 0.0)
+        view[6] = tone(horizon, 0.0)
+        view[7] = tone(zenith, 0.0)
+        → Packed(shapeRows, materialRows, view)

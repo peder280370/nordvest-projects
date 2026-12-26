@@ -12,9 +12,10 @@ working code.
 
 | Project | Kind | What it does | Depends on |
 |---|---|---|---|
-| `flate` | library | inflate (RFC 1951), the zlib format (RFC 1950), Adler-32 | |
+| `flate` | library | deflate and inflate (RFC 1951), the zlib format (RFC 1950), Adler-32 | |
 | `pdf` | library | the text of the pages of a PDF file, for a small subset of the format | `flate` |
 | `pdftext` | program | prints the text of a PDF file | `pdf` |
+| `tracer` | program | renders scenes on the graphics processor as PNG pictures | `flate` |
 
 The compiler's checkout is expected beside this one, at `../nordvest-lang`. Its `CLAUDE.md` has
 the language reference and its `docs/PLAN.txt` the plan; `nv guide` prints a short reference to
@@ -64,13 +65,19 @@ pdf/
 What is in each:
 
 - **flate**: `adler` (the checksum, with proved contracts), `inflate` (`BitReader`, Huffman
-  codes, the three kinds of block), `zlib` (`Zlib.decompress`, `Zlib.store`).
+  codes, the three kinds of block), `deflate` (`Matcher` finds copies, `lengthsOf` and `codeOf`
+  make a block's codes, `BitWriter`), `zlib` (`Zlib.decompress`, `Zlib.compress`, `Zlib.store`).
 - **pdf**: `objects` (the sealed class `PdfObject`), `parser` (bytes into objects), `filters`
   (stream filters), `document` (every object by number, references, the page tree), `fonts`
   (`Font` and `CMap`: what the bytes of a string mean, and how wide the glyphs are), `matrix`
   (where a point lands on the page), `text` (the text a content stream shows), `pdf` (the
   class `Pdf` that a user of the library calls).
 - **pdftext**: `options` (the command line) and `main`.
+- **tracer**: `vec`, `shapes`, `camera` and `scene` describe a scene with classes; `Scene.pack`
+  lays it out in `Buffer<f32x4>`s; `trace` is the kernel (`radiance`), which computes with
+  numbers and `f64x4` only since it runs inside the `gpu` expression of `render`; `png` writes
+  the picture; `scenes` holds the scenes by name; `options` and `main` are the command line.
+  Run its tests with `NV_GPU=off` too. `pictures/` holds the README's renders.
 
 ## Conventions
 
@@ -97,6 +104,8 @@ What is in each:
 
 ## Things that are easy to get wrong
 
+- A `match` with its arms on lines of their own cannot stand inside brackets: give it a function.
+- `assertTrue` takes the condition only, no message.
 - `x!` after a nil check is an error: the value is already known not to be nil there.
 - A bare `→` is not a statement; a function without a result leaves with `return`.
 - Several values in one match arm are joined by `|`: `"Td" | "TD":`.

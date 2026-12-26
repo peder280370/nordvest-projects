@@ -1,0 +1,62 @@
+/**
+ * Points, directions and colours, as a scene is described with them.
+ *
+ *     a point or direction   Vec3(1.0, 2.0, 3.0), a + b, a - b, a * 2.0
+ *     products               a.dot(b), a.cross(b)
+ *     size                   a.length, a.unit()
+ *     a colour               Color(0.8, 0.3, 0.3), Color.grey(0.5), c * 2.0
+ *
+ * These are for building a scene. The kernel that traces it computes with
+ * vectors of four floats (`trace`), which `Scene.pack` makes of these.
+ */
+
+/** A point or a direction in space. `y` is up. */
+@derive(Show, Eq)
+pub struct Vec3(pub x: float, pub y: float, pub z: float)
+
+    pub fn +(o: Vec3) → Vec3
+        example Vec3(1.0, 2.0, 3.0) + Vec3(1.0, 1.0, 1.0) == Vec3(2.0, 3.0, 4.0)
+        → Vec3(x + o.x, y + o.y, z + o.z)
+
+    pub fn -(o: Vec3) → Vec3
+        example Vec3(1.0, 2.0, 3.0) - Vec3(1.0, 1.0, 1.0) == Vec3(0.0, 1.0, 2.0)
+        → Vec3(x - o.x, y - o.y, z - o.z)
+
+    /** Every part times `k`. */
+    pub fn *(k: float) → Vec3
+        example Vec3(1.0, 2.0, 3.0) * 2.0 == Vec3(2.0, 4.0, 6.0)
+        → Vec3(x * k, y * k, z * k)
+
+    /** The dot product: the lengths times the cosine of the angle between the two. */
+    pub fn dot(o: Vec3) → float
+        example Vec3(1.0, 0.0, 0.0).dot(Vec3(0.0, 1.0, 0.0)) == 0.0
+        → x * o.x + y * o.y + z * o.z
+
+    /** The cross product: at right angles to both. */
+    pub fn cross(o: Vec3) → Vec3
+        example Vec3(1.0, 0.0, 0.0).cross(Vec3(0.0, 1.0, 0.0)) == Vec3(0.0, 0.0, 1.0)
+        → Vec3(y * o.z - z * o.y, z * o.x - x * o.z, x * o.y - y * o.x)
+
+    pub fn length → float
+        example Vec3(3.0, 4.0, 0.0).length == 5.0
+        → sqrt(dot(self))
+
+    /** The same direction with length 1. */
+    pub fn unit() → Vec3
+        requires length > 0.0
+        example Vec3(0.0, 0.0, 9.0).unit() == Vec3(0.0, 0.0, 1.0)
+        → self * (1.0 / length)
+
+/** A colour as red, green and blue light: 0 is none, 1 is what a white surface returns. */
+@derive(Show, Eq)
+pub struct Color(pub r: float, pub g: float, pub b: float)
+
+    /** A grey of the given brightness. */
+    pub static fn grey(level: float) → Color
+        example Color.grey(0.5) == Color(0.5, 0.5, 0.5)
+        → Color(level, level, level)
+
+    /** Brighter or darker by the factor `k`. */
+    pub fn *(k: float) → Color
+        example Color(0.1, 0.2, 0.4) * 2.0 == Color(0.2, 0.4, 0.8)
+        → Color(r * k, g * k, b * k)

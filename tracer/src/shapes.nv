@@ -1,0 +1,29 @@
+/**
+ * What a scene holds: shapes, and the materials they are made of.
+ *
+ *     a material   Matte(Color(0.8, 0.3, 0.3)), Checker(a, b), Metal(color, 0.1), Glass(1.5), Lamp(color, 8.0)
+ *     a shape      Sphere(center, radius, material), Plane(point, normal, material), Box(low, high, material)
+ */
+
+import tracer.vec
+
+/** What a surface does with the light that reaches it. */
+pub sealed class Material
+    /** Scatters light evenly in every direction, tinted by `color`: chalk, paper, a painted wall. */
+    Matte(color: Color)
+    /** Matte, in squares one unit wide that take the two colours in turn. */
+    Checker(first: Color, second: Color)
+    /** A mirror tinted by `color`. `fuzz` blurs it: 0 is polished, 1 is brushed. */
+    Metal(color: Color, fuzz: float)
+    /** Clear, bending light by the refractive `index`: 1.5 is glass, 1.33 water, 2.4 diamond. */
+    Glass(index: float)
+    /** Gives light of `color`, `power` times as bright as a white surface in full light. */
+    Lamp(color: Color, power: float)
+
+/** A solid in the scene. */
+pub sealed class Shape
+    Sphere(center: Vec3, radius: float, material: Material)
+    /** A flat surface without end, through `point` and facing along `normal`. */
+    Plane(point: Vec3, normal: Vec3, material: Material)
+    /** A box with its sides along the axes, between the corners `low` and `high`. */
+    Box(low: Vec3, high: Vec3, material: Material)

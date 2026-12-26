@@ -1,0 +1,299 @@
+/**
+ * Deflate: writing the DEFLATE format (RFC 1951).
+ *
+ *     the bytes, compressed     deflate(data) → Bytes
+ *
+ * Two steps. First the bytes become literals and copies: where the next three
+ * bytes or more were seen in the last 32768, a copy says how many and how far
+ * back. Then each block of those is written with Huffman codes made for it,
+ * the commonest symbols in the fewest bits.
+ */
+
+import std.bytes
+import flate.inflate
+
+let WINDOW = 32768
+let SHORTEST = 3            // a copy of fewer bytes costs more than the bytes
+let LONGEST = 258
+/** How many earlier places are tried for one copy: more finds longer copies, and takes longer. */
+let TRIES = 48
+/** A token at or above this is a copy: its length in bits 16 to 24, its distance below. */
+let COPY = 1 << 30
+/** The tokens of one block. Each block has codes of its own, so the codes follow the data. */
+let BLOCK = 32768
+
+// ── bits ──────────────────────────────────────────────────────────────────────
+
+/** Writes bytes a few bits at a time, the low bits of each byte first. */
+class BitWriter
+    var out: [int] = []
+    var held: int = 0           // bits given and not yet in `out`
+    var count: int = 0          // how many bits `held` has
+
+    /** The low `n` bits of `value`, the lowest first. */
+    fn put(value: int, n: int)
+        held = held | (value << count)
+        count += n
+        while count ≥ 8
+            out.push(held & 255)
+            held = held >> 8
+            count -= 8
+
+    /** The bytes, the last one filled up with zeros. */
+    fn bytes() → [int]
+        if count > 0
+            out.push(held & 255)
+            held = 0
+            count = 0
+        → out
+
+// ── literals and copies ───────────────────────────────────────────────────────
+
+/** Finds, for a place in the data, the longest run before it that the bytes there repeat. */
+class Matcher(data: [int])
+    var head: [int] = [-1 for i in [0, WINDOW[]     // by the hash of three bytes: where they were last seen
+    var before: [int] = [-1 for i in [0, WINDOW[]   // by place, modulo the window: where the same hash was seen before that
+
+    fn hash(at: int) → int
+        → ((data[at] << 10) ⊕ (data[at + 1] << 5) ⊕ data[at + 2]) & (WINDOW - 1)
+
+    /** Notes the three bytes at `at`, for the places after it. */
+    fn remember(at: int)
+        requires at + 2 < data.length
+        let h = hash(at)
+        before[at & (WINDOW - 1)] = head[h]
+        head[h] = at
+
+    /** How many bytes from `earlier` on are the bytes from `at` on. */
+    fn same(earlier: int, at: int) → int
+        let limit = min(LONGEST, data.length - at)
+        var n = 0
+        while n < limit ∧ data[earlier + n] == data[at + n]
+            n += 1
+        → n
+
+    /** The longest copy for the bytes at `at`, as length << 16 | distance; 0 if none is worth writing. */
+    fn longest(at: int) → int
+        requires at + 2 < data.length
+        var best = 0
+        var length = SHORTEST - 1
+        var candidate = head[hash(at)]
+        var tries = TRIES
+        while candidate ≥ 0 ∧ at - candidate ≤ WINDOW ∧ tries > 0 ∧ length < LONGEST
+            let n = same(candidate, at)
+            if n > length
+                length = n
+                best = (n << 16) | (at - candidate)
+            candidate = before[candidate & (WINDOW - 1)]
+            tries -= 1
+        → best
+
+/** The data as tokens: a byte, or `COPY | length << 16 | distance`. */
+fn tokens(data: [int]) → [int]
+    let matcher = Matcher(data)
+    let last = data.length - SHORTEST           // the last place that has three bytes
+    var out: [int] = []
+    var at = 0
+    while at < data.length
+        let found = if at ≤ last then matcher.longest(at) else 0
+        let length = if found == 0 then 1 else found >> 16
+        out.push(if found == 0 then data[at] else COPY | found)
+        for place in [at, min(at + length, last + 1)[
+            matcher.remember(place)
+        at += length
+    → out
+
+// ── Huffman codes ─────────────────────────────────────────────────────────────
+
+/** The place in `live` of the node with the least weight. */
+fn lightest(live: [int], weight: [int]) → int
+    var best = 0
+    for i in [1, live.length[
+        if weight[live[i]] < weight[live[best]]
+            best = i
+    → best
+
+/** Takes the lightest node out of `live` and gives it. */
+fn takeLightest(live: [int], weight: [int]) → int
+    let i = lightest(live, weight)
+    let node = live[i]
+    live[i] = live[live.length - 1]
+    live.pop()
+    → node
+
+/**
+ * The bits each symbol gets in the Huffman code for how often each occurs:
+ * the two rarest are joined into one, again and again, and a symbol's bits
+ * are how many joins lie above it. 0 for a symbol that does not occur.
+ */
+fn treeLengths(often: [int]) → [int]
+    var weight = [w for w in often]
+    var above = [-1 for w in often]
+    var live = [s for s in [0, often.length[ if often[s] > 0]
+    if live.length == 1
+        → [if w > 0 then 1 else 0 for w in often]
+    while live.length > 1
+        let a = takeLightest(live, weight)
+        let b = takeLightest(live, weight)
+        above[a] = weight.length
+        above[b] = weight.length
+        live.push(weight.length)
+        weight.push(weight[a] + weight[b])
+        above.push(-1)
+    → [if often[s] > 0 then depth(above, s) else 0 for s in [0, often.length[]
+
+fn depth(above: [int], node: int) → int
+    var n = 0
+    var at = node
+    while above[at] ≥ 0
+        at = above[at]
+        n += 1
+    → n
+
+/**
+ * The bits of each symbol, none more than `limit`, which the format sets.
+ * Where the Huffman code is deeper, the counts are halved, which evens them
+ * out, until it is not.
+ */
+fn lengthsOf(often: [int], limit: int) → [int]
+    var counts = often
+    while true
+        let lengths = treeLengths(counts)
+        if ∀ n ∈ lengths: n ≤ limit
+            → lengths
+        counts = [(c + 1) ÷ 2 for c in counts]
+    → []
+
+/** The low `n` bits of `code`, in the opposite order. */
+fn reversed(code: int, n: int) → int
+    example reversed(0b110, 3) == 0b011
+    example reversed(1, 4) == 8
+    var out = 0
+    for i in [0, n[
+        out = (out << 1) | ((code >> i) & 1)
+    → out
+
+/**
+ * A code as it is written: `bits[s]` is how many bits symbol s takes, and
+ * `codes[s]` those bits, first bit lowest.
+ */
+class Code(bits: [int], codes: [int])
+
+    fn write(w: BitWriter, symbol: int)
+        w.put(codes[symbol], bits[symbol])
+
+/** The canonical code of the lengths (RFC 1951, 3.2.2): shorter codes first, and symbols in order within a length. */
+fn codeOf(bits: [int]) → Code
+    var counts = [0 for n in [0, 16]]
+    for n in bits if n > 0
+        counts[n] += 1
+    var next = [0 for n in [0, 16]]
+    for n in [1, 15]
+        next[n] = (next[n - 1] + counts[n - 1]) << 1
+    var codes = [0 for s in bits]
+    for (s, n) in bits.enumerate() if n > 0
+        codes[s] = reversed(next[n], n)
+        next[n] += 1
+    → Code(bits, codes)
+
+// ── the symbols of the format ─────────────────────────────────────────────────
+
+/** The index of the last entry of `base` that is not above `value`. */
+fn rung(base: [int], value: int) → int
+    var i = base.length - 1
+    while base[i] > value
+        i -= 1
+    → i
+
+/** For each length of a copy, 3 to 258, which length symbol says it, counted from 0. */
+let LENGTH_SYMBOL = [if n < SHORTEST then 0 else rung(LENGTH_BASE, n) for n in [0, LONGEST]]
+
+/** One past the last symbol that is used; at least `least`. */
+fn used(bits: [int], least: int) → int
+    var n = bits.length
+    while n > least ∧ bits[n - 1] == 0
+        n -= 1
+    → n
+
+// ── blocks ────────────────────────────────────────────────────────────────────
+
+/** How often each literal, length and end symbol occurs in the tokens from `from` to before `to`. */
+fn literalCounts(tokens: [int], from: int, to: int) → [int]
+    var counts = [0 for s in [0, 286[]
+    for i in [from, to[
+        let t = tokens[i]
+        counts[if t < COPY then t else 257 + LENGTH_SYMBOL[(t >> 16) & 511]] += 1
+    counts[256] = 1
+    → counts
+
+fn distanceCounts(tokens: [int], from: int, to: int) → [int]
+    var counts = [0 for s in [0, 30[]
+    for i in [from, to[ if tokens[i] ≥ COPY
+        counts[rung(DISTANCE_BASE, tokens[i] & 65535)] += 1
+    → counts
+
+/**
+ * The two codes of a block, as the block states them: how many of each, then
+ * the bits of every symbol, themselves written with a code that comes first.
+ */
+fn writeCodes(w: BitWriter, literals: Code, distances: Code)
+    let literalCount = used(literals.bits, 257)
+    let distanceCount = used(distances.bits, 1)
+    let all = literals.bits[0, literalCount - 1] + distances.bits[0, distanceCount - 1]
+    var often = [0 for s in [0, 19[]
+    for n in all
+        often[n] += 1
+    // A code of one symbol alone is not allowed here: a second one that never occurs completes it.
+    if (∑ c ∈ often: if c > 0 then 1 else 0) == 1
+        often[if often[0] > 0 then 1 else 0] = 1
+    let code = codeOf(lengthsOf(often, 7))
+    w.put(literalCount - 257, 5)
+    w.put(distanceCount - 1, 5)
+    w.put(19 - 4, 4)
+    for s in CODE_LENGTH_ORDER
+        w.put(code.bits[s], 3)
+    for n in all
+        code.write(w, n)
+
+/** A copy: its length symbol and the bits that say which length of its range, then the same for its distance. */
+fn writeCopy(w: BitWriter, token: int, literals: Code, distances: Code)
+    let length = (token >> 16) & 511
+    let distance = token & 65535
+    let l = LENGTH_SYMBOL[length]
+    literals.write(w, 257 + l)
+    w.put(length - LENGTH_BASE[l], LENGTH_EXTRA[l])
+    let d = rung(DISTANCE_BASE, distance)
+    distances.write(w, d)
+    w.put(distance - DISTANCE_BASE[d], DISTANCE_EXTRA[d])
+
+/** The tokens from `from` to before `to` as a block with codes of its own (RFC 1951, 3.2.7). */
+fn writeBlock(w: BitWriter, tokens: [int], from: int, to: int, last: bool)
+    let literals = codeOf(lengthsOf(literalCounts(tokens, from, to), 15))
+    let distances = codeOf(lengthsOf(distanceCounts(tokens, from, to), 15))
+    w.put(if last then 1 else 0, 1)
+    w.put(2, 2)
+    writeCodes(w, literals, distances)
+    for i in [from, to[
+        if tokens[i] < COPY
+            literals.write(w, tokens[i])
+        else
+            writeCopy(w, tokens[i], literals, distances)
+    literals.write(w, 256)
+
+/**
+ * The bytes as a DEFLATE stream, which `inflate` and any other reader of the
+ * format turns back into them.
+ *
+ * aka: compress, zip
+ */
+pub fn deflate(data: Bytes) → Bytes
+    let all = tokens(data.toArray())
+    let w = BitWriter()
+    var from = 0
+    while true
+        let to = min(from + BLOCK, all.length)
+        writeBlock(w, all, from, to, to == all.length)
+        from = to
+        if from == all.length
+            break
+    → Bytes.of(w.bytes())

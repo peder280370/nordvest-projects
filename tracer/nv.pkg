@@ -1,0 +1,7 @@
+name = "tracer"
+version = "0.1.0"
+description = "A path tracer on the graphics processor: scenes of spheres, planes and boxes as PNG pictures"
+entry = "main.nv"
+
+[dependencies]
+flate = { path = "../flate" }

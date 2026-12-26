@@ -9,9 +9,10 @@ language and its tools.
 
 | Project | Kind | What it does | Depends on |
 |---|---|---|---|
-| [`flate`](flate) | library | Decompression: inflate (RFC 1951), the zlib format, Adler-32 | |
+| [`flate`](flate) | library | Compression: deflate and inflate (RFC 1951), the zlib format, Adler-32 | |
 | [`pdf`](pdf) | library | Reads PDF files: the text of their pages, for a small subset of the format | `flate` |
 | [`pdftext`](pdftext) | program | Prints the text of a PDF file | `pdf` |
+| [`tracer`](tracer) | program | Renders scenes on the graphics processor as PNG pictures | `flate` |
 
 Each project is a Nordvest package: a directory with an `nv.pkg`, its sources in `src/` and its
 tests in `tests/`. They depend on each other by path, so they are meant to be checked out

@@ -1,0 +1,60 @@
+/** What the command line of tracer asks for. */
+pub class Options(pub scene: str, pub width: int, pub height: int, pub samples: int, pub output: str,
+                  pub exposure: float, pub list: bool, pub problem: str?)
+
+    /** Part `index` of `1280x720`: 0 is the width, 1 the height. nil if the text is not two numbers above 0. */
+    static fn part(text: str, index: int) → int?
+        let parts = text.split("x")
+        if parts.length ≠ 2 ∨ ∃ p ∈ parts: (p.toInt() ?? 0) < 1
+            → nil
+        → parts[index].toInt()
+
+    /** The options that the arguments spell; `problem` says what is wrong with them, if anything. */
+    pub static fn parse(arguments: [str]) → Options
+        example Options.parse([]).scene == "spheres"
+        example Options.parse(["box", "--samples", "64"]).samples == 64
+        example Options.parse(["--size", "640x360"]).width == 640
+        example Options.parse(["--size", "640"]).problem ≠ nil
+        example Options.parse(["-o", "a.png"]).output == "a.png"
+        example Options.parse(["--list"]).list
+        example Options.parse(["--fast"]).problem ≠ nil
+        example Options.parse(["a", "b"]).problem ≠ nil
+        var scene = ""
+        var width = 1280
+        var height = 720
+        var samples = 256
+        var output = ""
+        var exposure = 1.0
+        var list = false
+        var problem: str? = nil
+        let rest = arguments.lazy()
+        for a in rest
+            match a
+                "--list": list = true
+                "--samples":
+                    samples = rest.next() ?|> _.toInt() ?? 0
+                    if samples < 1
+                        problem = "--samples takes a number of paths, 1 or more"
+                "--size":
+                    let size = rest.next() ?? ""
+                    width = Options.part(size, 0) ?? 0
+                    height = Options.part(size, 1) ?? 0
+                    if width < 1
+                        problem = "--size takes a width and a height, as in 1280x720"
+                "--exposure":
+                    exposure = rest.next() ?|> _.toFloat() ?? 0.0
+                    if exposure ≤ 0.0
+                        problem = "--exposure takes a number above 0"
+                "-o" | "--output": output = rest.next() ?? ""
+                _:
+                    if a.startsWith("-")
+                        problem = "there is no option {a}"
+                    else if scene ≠ ""
+                        problem = "one scene at a time: {scene} and {a} were both given"
+                    else
+                        scene = a
+        if scene == ""
+            scene = "spheres"
+        if output == ""
+            output = "{scene}.png"
+        → Options(scene, width, height, samples, output, exposure, list, problem)

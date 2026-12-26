@@ -1,0 +1,65 @@
+/**
+ * Renders a scene: many paths through every point of the picture, on the
+ * graphics processor.
+ *
+ *     let film = Renderer(1280, 720).render(scene, 256)
+ *     let picture = film.picture()               // what a screen shows
+ *
+ * The work is done in passes of a few paths a point, so that a pass is a
+ * kernel of a moment and `eachPass` can say how far the picture has come.
+ */
+
+import tracer.scene
+import tracer.trace
+
+/** One pass: `count` more paths through each point, numbered from `first`, added to `sum`. */
+fn pass(packed: Packed, sum: Buffer<f32x4>, width: int, height: int, first: int, count: int) → Buffer<f32x4>
+    let shapes = packed.shapes
+    let materials = packed.materials
+    let view = packed.view
+    → [sum[y * width + x] + (∑ s ∈ [0, count[: radiance(shapes, materials, view, x, y, width, height, first + s))
+       for y ∈ [0, height[ for x ∈ [0, width[ gpu]
+
+/** A value of light as a screen shows it, in [0, 255]: the filmic curve of Narkowicz, then the gamma of sRGB. */
+fn shown(light: float) → int
+    let x = if light > 0.0 then light else 0.0
+    let curved = x * (2.51 * x + 0.03) / (x * (2.43 * x + 0.59) + 0.14)
+    let level = if curved < 1.0 then curved else 1.0
+    → (level^(1.0 / 2.2) * 255.0 + 0.5).toInt()
+
+/** A point of the picture as 0xRRGGBB. */
+fn developed(sum: f64x4, scale: float) → int
+    → shown(sum[0] * scale) * 65536 + shown(sum[1] * scale) * 256 + shown(sum[2] * scale)
+
+/** The light that `samples` paths through each point brought, summed and not yet a picture. */
+pub class Film(pub width: int, pub height: int, pub samples: int, pub sum: Buffer<f32x4>)
+
+    /**
+     * The picture, a point as 0xRRGGBB, row after row from the top.
+     * `exposure` is how much light the picture takes: 2.0 is twice as bright.
+     */
+    pub fn picture(exposure: float = 1.0) → Buffer<i32>
+        requires samples > 0
+        let light = sum
+        let scale = exposure / samples
+        → [developed(light[i], scale) for i ∈ [0, width * height[ gpu]
+
+/** Renders pictures `width` by `height`. */
+pub class Renderer(pub width: int, pub height: int, pub perPass: int = 8)
+    requires width > 0 ∧ height > 0 ∧ perPass > 0
+
+    /**
+     * The scene, with `samples` paths through each point. `eachPass` is told
+     * after every pass how many paths a point has by then.
+     */
+    pub fn render(scene: Scene, samples: int, eachPass: (int) → () = n → ()) → Film
+        requires samples > 0
+        let packed = scene.pack(width / height)
+        var sum = Buffer<f32x4>(width * height)
+        var done = 0
+        while done < samples
+            let count = min(perPass, samples - done)
+            sum = pass(packed, sum, width, height, done, count)
+            done += count
+            eachPass(done)
+        → Film(width, height, samples, sum)

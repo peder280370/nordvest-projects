@@ -1,0 +1,42 @@
+/**
+ * tracer: renders a scene on the graphics processor and writes it as a PNG file.
+ *
+ *     tracer                              the scene "spheres", 1280x720, 256 paths a point, as spheres.png
+ *     tracer box --samples 1024           another scene, with more paths: less noise
+ *     tracer jewels --size 1920x1080 -o wall.png
+ *     tracer --exposure 1.5               brighter
+ *     tracer --list                       the scenes there are
+ */
+
+import tracer.options
+import tracer.scenes
+import tracer.render
+import tracer.png
+import std.process
+import std.time
+import std.fs
+
+/** Says what went wrong, and ends with the status given. */
+fn fail(message: str, status: int)
+    eprintln("tracer: {message}")
+    if status == 2
+        eprintln("usage: tracer [scene] [--size WxH] [--samples n] [--exposure x] [-o file.png] [--list]")
+    exit(status)
+
+fn main()
+    let options = Options.parse(args())
+    if let problem = options.problem
+        fail(problem, 2)
+    if options.list
+        println(sceneNames().join("\n"))
+        return
+    let scene = sceneNamed(options.scene) ?? → fail("there is no scene {options.scene}: try --list", 1)
+    let started = monotonicNs()
+    let renderer = Renderer(options.width, options.height)
+    let film = renderer.render(scene, options.samples, done → eprint("\r{done} of {options.samples} paths a point"))
+    let seconds = (monotonicNs() - started) / 1.0e9
+    eprintln("")
+    let paths = options.width * options.height * options.samples
+    if ¬writeBytes(options.output, Png.encode(film.width, film.height, film.picture(options.exposure)))
+        fail("cannot write {options.output}", 1)
+    println("{options.output}: {film.width}x{film.height}, {scene.shapes.length} shapes, {paths ÷ 1000000} million paths in {(seconds * 100.0).round() / 100.0} s")

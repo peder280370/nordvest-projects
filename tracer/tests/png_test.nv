@@ -1,0 +1,39 @@
+import tracer.png
+import flate.zlib
+import std.bytes
+import std.test
+
+/** A picture two points wide and one high: red, then blue. */
+fn twoPoints() → Bytes
+    let pixels = Buffer<i32>(2)
+    pixels[0] = 0xFF0000
+    pixels[1] = 0x0000FF
+    → Png.encode(2, 1, pixels)
+
+@test
+fn theFileOpensAsAPng()
+    let file = twoPoints().toArray()
+    assertEq(file[0, 7], [137, 80, 78, 71, 13, 10, 26, 10])
+    // The first chunk is IHDR, 13 bytes long: width 2, height 1.
+    assertEq(file[8, 15], [0, 0, 0, 13, 73, 72, 68, 82])
+    assertEq(file[16, 23], [0, 0, 0, 2, 0, 0, 0, 1])
+
+@test
+fn itEndsWithTheEndChunk()
+    let file = twoPoints().toArray()
+    let n = file.length
+    // No data, the letters IEND, and the checksum every PNG file ends with.
+    assertEq(file[n - 12, n - 1], [0, 0, 0, 0, 73, 69, 78, 68, 0xAE, 0x42, 0x60, 0x82])
+
+@test
+fn theDataInflatesToTheRows()
+    let file = twoPoints()
+    // IDAT follows the 8 bytes of the signature and the 25 of IHDR: 4 of length, 4 of name, then the data.
+    let length = file.u32(33)
+    let data = Zlib.decompress(file.slice(41, 41 + length)) ?? → fail("the data is no zlib stream")
+    assertEq(data.toArray(), [0, 255, 0, 0, 0, 0, 255])
+
+@test
+fn checksumsOfKnownTexts()
+    assertEq(crc32Of("123456789".bytes()), 0xCBF43926)
+    assertEq(crc32Of("IEND".bytes()), 0xAE426082)

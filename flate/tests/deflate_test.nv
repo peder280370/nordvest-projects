@@ -1,0 +1,72 @@
+import flate.deflate
+import flate.inflate
+import flate.zlib
+import std.bytes
+import std.test
+
+/** What comes back when the bytes are deflated and then inflated. */
+fn there(data: [int]) → [int]
+    let back = inflate(deflate(Bytes.of(data))) ?? → [-1]
+    → back.toArray()
+
+/** `count` bytes that look like chance and are the same on every run. */
+fn noise(count: int) → [int]
+    var seed = 12345
+    var out: [int] = []
+    for i in [0, count[
+        seed = (seed * 1103515245 + 12345) % 2147483648
+        out.push((seed >> 16) & 255)
+    → out
+
+@test
+fn nothingAndOneByte()
+    assertEq(there([]), [])
+    assertEq(there([7]), [7])
+    assertEq(there([7, 7]), [7, 7])
+
+@test
+fn textComesBackAndIsSmaller()
+    let text = "to be, or not to be, that is the question: ".repeat(40).bytes()
+    assertEq(there(text), text)
+    assertTrue(deflate(Bytes.of(text)).length < text.length ÷ 10)
+
+@test
+fn aRunLongerThanOneCopy()
+    // 5000 of one byte: copies of 258 at a distance of 1, each overlapping what it writes.
+    let run = [65 for i in [0, 5000[]
+    assertEq(there(run), run)
+    assertTrue(deflate(Bytes.of(run)).length < 100)
+
+@test
+fn everyByteValue()
+    let all = [i % 256 for i in [0, 1024[]
+    assertEq(there(all), all)
+
+@test
+fn noiseComesBack()
+    // Nothing to copy and every byte as likely as another: the codes are all near 8 bits.
+    let data = noise(20000)
+    assertEq(there(data), data)
+
+@test
+fn aCopyFromTheFarEndOfTheWindow()
+    // The same 100 bytes 32768 apart, the farthest a copy reaches, and once more from farther.
+    let piece = noise(100)
+    let filler = [i * 7 % 251 for i in [0, 32668[]
+    let data = piece + filler + piece + filler + [1, 2, 3] + piece
+    assertEq(there(data), data)
+
+@test
+fn moreTokensThanOneBlock()
+    let data = noise(70000)
+    assertEq(there(data), data)
+
+@test
+fn zlibAroundIt()
+    let text = Bytes.ofStr("Nordvest ".repeat(300))
+    let packed = Zlib.compress(text)
+    assertTrue(packed.length < text.length ÷ 10)
+    assertEq((Zlib.decompress(packed) ?? Bytes()).toArray(), text.toArray())
+    // What cannot be made smaller is stored, and still read back.
+    let small = Bytes.of([1, 2, 3])
+    assertEq((Zlib.decompress(Zlib.compress(small)) ?? Bytes()).toArray(), [1, 2, 3])

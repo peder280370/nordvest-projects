@@ -1,0 +1,108 @@
+/**
+ * Scenes to render, by name.
+ *
+ *     sceneNames()              → ["spheres", "box", "jewels"]
+ *     sceneNamed("spheres")     → Scene?
+ */
+
+import tracer.vec
+import tracer.shapes
+import tracer.camera
+import tracer.scene
+
+/** Numbers in [0, 1[ that are the same on every run, for placing things as if by chance. */
+class Dice(var state: int = 20261226)
+
+    fn roll() → float
+        state = (state * 1103515245 + 12345) % 2147483648
+        → state / 2147483648.0
+
+    /** A colour, each part between `low` and `high`. */
+    fn color(low: float, high: float) → Color
+        → Color(low + (high - low) * roll(), low + (high - low) * roll(), low + (high - low) * roll())
+
+/** The names `sceneNamed` knows. */
+pub fn sceneNames() → [str]
+    → ["spheres", "box", "jewels"]
+
+/**
+ * The scene of that name.
+ *
+ * nil: there is no scene of that name.
+ */
+pub fn sceneNamed(name: str) → Scene?
+    → match name
+        "spheres": spheres()
+        "box":     box()
+        "jewels":  jewels()
+        _:         nil
+
+/** What a small sphere of the field is made of: mostly matte, some metal, a few of glass. */
+fn smallMaterial(dice: Dice) → Material
+    let choice = dice.roll()
+    if choice < 0.7
+        → Matte(dice.color(0.05, 0.9))
+    if choice < 0.9
+        → Metal(dice.color(0.5, 1.0), dice.roll() * 0.4)
+    → Glass(1.5)
+
+/** A field of small spheres around three large ones, under a day sky: after Peter Shirley's "Ray Tracing in One Weekend". */
+fn spheres() → Scene
+    let camera = Camera.build
+        from     = Vec3(13.0, 2.0, 3.0)
+        at       = Vec3(0.0, 0.5, 0.0)
+        fov      = 22.0
+        aperture = 0.12
+        focus    = 10.0
+    let scene = Scene(camera)
+    scene.add(Plane(Vec3(0.0, 0.0, 0.0), Vec3(0.0, 1.0, 0.0), Checker(Color(0.85, 0.85, 0.8), Color(0.15, 0.3, 0.2))))
+    scene.add(Sphere(Vec3(0.0, 1.0, 0.0), 1.0, Glass(1.5)))
+    scene.add(Sphere(Vec3(-4.0, 1.0, 0.0), 1.0, Matte(Color(0.45, 0.2, 0.1))))
+    scene.add(Sphere(Vec3(4.0, 1.0, 0.0), 1.0, Metal(Color(0.75, 0.65, 0.55), 0.0)))
+    let dice = Dice()
+    for a in [-7, 7]
+        for b in [-5, 5]
+            let center = Vec3(a + 0.8 * dice.roll(), 0.2, b + 0.8 * dice.roll())
+            let material = smallMaterial(dice)
+            if (center - Vec3(4.0, 0.2, 0.0)).length > 0.9
+                scene.add(Sphere(center, 0.2, material))
+    → scene
+
+/** A room lit by a lamp in its ceiling, with a red and a green wall: the Cornell box, with a mirror block and a glass ball. */
+fn box() → Scene
+    let camera = Camera.build
+        from = Vec3(0.0, 2.5, 9.4)
+        at   = Vec3(0.0, 2.5, 0.0)
+        fov  = 36.0
+    let black = Color.grey(0.0)
+    let scene = Scene(camera, black, black)
+    let white = Matte(Color.grey(0.73))
+    scene.add(Plane(Vec3(0.0, 0.0, 0.0), Vec3(0.0, 1.0, 0.0), white))
+    scene.add(Plane(Vec3(0.0, 5.0, 0.0), Vec3(0.0, -1.0, 0.0), white))
+    scene.add(Plane(Vec3(0.0, 0.0, -2.5), Vec3(0.0, 0.0, 1.0), white))
+    scene.add(Plane(Vec3(0.0, 0.0, 9.5), Vec3(0.0, 0.0, -1.0), white))
+    scene.add(Plane(Vec3(-2.5, 0.0, 0.0), Vec3(1.0, 0.0, 0.0), Matte(Color(0.65, 0.05, 0.05))))
+    scene.add(Plane(Vec3(2.5, 0.0, 0.0), Vec3(-1.0, 0.0, 0.0), Matte(Color(0.12, 0.45, 0.15))))
+    scene.add(Box(Vec3(-0.8, 4.98, -0.6), Vec3(0.8, 5.2, 1.0), Lamp(Color(1.0, 0.9, 0.75), 14.0)))
+    scene.add(Box(Vec3(-1.7, 0.0, -1.6), Vec3(-0.2, 3.0, -0.3), Metal(Color.grey(0.9), 0.02)))
+    scene.add(Box(Vec3(0.3, 0.0, -0.4), Vec3(1.7, 1.2, 1.0), white))
+    scene.add(Sphere(Vec3(1.0, 1.9, 0.3), 0.7, Glass(1.5)))
+    → scene
+
+/** A ring of glass and metal balls round a lamp, on a dark floor at dusk. */
+fn jewels() → Scene
+    let camera = Camera.build
+        from     = Vec3(0.0, 4.5, 9.0)
+        at       = Vec3(0.0, 0.6, 0.0)
+        fov      = 30.0
+        aperture = 0.15
+    let scene = Scene(camera, Color(0.35, 0.22, 0.25), Color(0.02, 0.03, 0.09))
+    scene.add(Plane(Vec3(0.0, 0.0, 0.0), Vec3(0.0, 1.0, 0.0), Checker(Color.grey(0.1), Color.grey(0.45))))
+    scene.add(Sphere(Vec3(0.0, 1.0, 0.0), 1.0, Lamp(Color(1.0, 0.8, 0.55), 6.0)))
+    let dice = Dice(7)
+    for k in [0, 12[
+        let angle = 2.0 * π * k / 12.0
+        let center = Vec3(3.0 * cos(angle), 0.6, 3.0 * sin(angle))
+        let material = if k % 2 == 0 then Glass(1.3 + 1.1 * dice.roll()) else Metal(dice.color(0.5, 1.0), 0.05)
+        scene.add(Sphere(center, 0.6, material))
+    → scene
