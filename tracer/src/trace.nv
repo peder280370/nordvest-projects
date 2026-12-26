@@ -1,26 +1,40 @@
 /**
  * The kernel: the light that arrives along one path from the eye into the scene.
  *
- *     radiance(shapes, materials, view, x, y, width, height, sample)   → red, green, blue
+ *     radiance(world…, x, y, width, height, sample)   → red, green, blue
  *
  * Everything here runs inside a `gpu` expression (`render`), so it computes with
- * numbers and vectors of four floats only, and reads the scene from Buffers as
- * `Scene.pack` lays it out:
+ * numbers, vectors of four floats and structs of numbers only, and reads the
+ * scene from Buffers as `Scene.pack` lays it out:
  *
- *     shapes[2 * i]          a point and the kind of shape    (x, y, z, kind)
- *     shapes[2 * i + 1]      a second point and a radius      (x, y, z, radius)
- *     materials[2 * i]       a colour and the kind of material
+ *     shapes[3 * i]          a point and the kind of shape       (x, y, z, kind)
+ *     shapes[3 * i + 1]      a second point and a radius         (x, y, z, radius)
+ *     shapes[3 * i + 2]      a third point, for a triangle
+ *     shapes[3 * (count + i) + k]   for a smooth triangle, the direction its surface faces at corner k
+ *     materials[2 * i]       the colour and the kind of material of shape i
  *     materials[2 * i + 1]   a second colour and one number of the material
- *     view[0 .. 7]           the camera and the sky (`Camera.rows`)
+ *     tree[2 * n]            the low corner of the box of node n, and where to go on when the ray misses it
+ *     tree[2 * n + 1]        its high corner, and for a leaf `8 * first + count`: its shapes
+ *     lamps[k]               the shapes that give light and can be aimed at
+ *     texels                 the points of every picture, row after row
+ *     view[0 .. 9]           the camera and the sky (`Scene.pack`)
+ *
+ * The planes come first among the shapes, `view[8][0]` of them: a plane has no
+ * end, so no box holds it and every ray is tried against each. The others are
+ * found through the tree.
  *
  * A path is followed for up to DEPTH surfaces. At each, the material chooses
  * one direction to go on in, by chance, so a picture is the mean of many paths.
+ * At a matte surface the path also looks straight at a lamp (`lampLight`):
+ * without that, a small lamp is found only by the rare path that runs into it.
  */
 
-/** The kinds of shape, as `shapes[2 * i][3]` says them. */
+/** The kinds of shape, as `shapes[3 * i][3]` says them. */
 pub let SPHERE = 0.0
 pub let PLANE = 1.0
 pub let BOX = 2.0
+pub let TRIANGLE = 3.0
+pub let SMOOTH = 4.0
 
 /** The kinds of material, as `materials[2 * i][3]` says them. */
 pub let MATTE = 0.0
@@ -28,12 +42,16 @@ pub let METAL = 1.0
 pub let GLASS = 2.0
 pub let LAMP = 3.0
 pub let CHECKER = 4.0
+pub let PICTURE = 5.0
 
 /** How many surfaces a path may meet. */
 let DEPTH = 12
 /** Nearer than this to where a path set out is the surface it left. */
 let NEAR = 0.001
 let FAR = 1.0e30
+
+/** What a ray meets first: which shape, -1 for none, and how far along the ray. */
+struct Hit(index: int, distance: float)
 
 // ── chance ───────────────────────────────────────────────────────────────
 
@@ -71,13 +89,16 @@ fn least(a: float, b: float) → float
 fn most(a: float, b: float) → float
     → if a > b then a else b
 
+fn cross3(a: f64x4, b: f64x4) → f64x4
+    → f64x4(a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0], 0.0)
+
 /** The direction `d` takes off a mirror that faces along `n`. */
 fn mirrored(d: f64x4, n: f64x4) → f64x4
     → d - n * (2.0 * dot3(d, n))
 
 // ── where a ray meets a shape ────────────────────────────────────────────
 
-/** How far along the ray from `o` in the direction `d` the first of two crossings lies; negative for neither. */
+/** How far along the ray the first of two crossings lies; negative for neither. */
 fn firstOf(near: float, far: float) → float
     if near > NEAR
         → near
@@ -113,24 +134,81 @@ fn hitBox(low: f64x4, high: f64x4, o: f64x4, d: f64x4) → float
         → -1.0
     → firstOf(enter, leave)
 
-/** How far along the ray the shape of rows `a` and `b` is met; negative if it is not. */
-fn hit(a: f64x4, b: f64x4, o: f64x4, d: f64x4) → float
+/** Möller and Trumbore's test: the ray's crossing of the triangle's plane, as shares of two of its sides. */
+fn hitTriangle(a: f64x4, b: f64x4, c: f64x4, o: f64x4, d: f64x4) → float
+    let side1 = b - a
+    let side2 = c - a
+    let p = cross3(d, side2)
+    let det = dot3(side1, p)
+    if positive(det) < 1.0e-12
+        → -1.0
+    let s = o - a
+    let u = dot3(s, p) / det
+    let q = cross3(s, side1)
+    let v = dot3(d, q) / det
+    if u < 0.0 ∨ v < 0.0 ∨ u + v > 1.0
+        → -1.0
+    let t = dot3(side2, q) / det
+    → if t > NEAR then t else -1.0
+
+/** How far along the ray shape `i` is met; negative if it is not. */
+fn hit(shapes: Buffer<f32x4>, i: int, o: f64x4, d: f64x4) → float
+    let a = shapes[3 * i]
+    let b = shapes[3 * i + 1]
     if a[3] == SPHERE
         → hitSphere(a, b[3], o, d)
     if a[3] == PLANE
         → hitPlane(a, b, o, d)
-    → hitBox(a, b, o, d)
+    if a[3] == BOX
+        → hitBox(a, b, o, d)
+    → hitTriangle(a, b, shapes[3 * i + 2], o, d)
 
-/** The index of the shape the ray meets first; -1 if it meets none. */
-fn nearest(shapes: Buffer<f32x4>, o: f64x4, d: f64x4) → int
-    var best = FAR
-    var which = -1
-    for i in [0, shapes.length ÷ 2[
-        let t = hit(shapes[2 * i], shapes[2 * i + 1], o, d)
-        if t > 0.0 ∧ t < best
-            best = t
-            which = i
-    → which
+/** The nearer of `best` and what the ray meets among `count` shapes from `first` on. */
+fn nearerOf(shapes: Buffer<f32x4>, first: int, count: int, o: f64x4, d: f64x4, best: Hit) → Hit
+    var found = best
+    for i in [first, first + count[
+        let t = hit(shapes, i, o, d)
+        if t > 0.0 ∧ t < found.distance
+            found = Hit(i, t)
+    → found
+
+/** Whether the ray passes through the box of a node of the tree before it has gone `limit`. `over` is 1 / direction. */
+fn reaches(low: f64x4, high: f64x4, o: f64x4, over: f64x4, limit: float) → bool
+    let a = (low - o) * over
+    let b = (high - o) * over
+    let enter = most(most(least(a[0], b[0]), least(a[1], b[1])), least(a[2], b[2]))
+    let leave = least(least(most(a[0], b[0]), most(a[1], b[1])), most(a[2], b[2]))
+    → enter ≤ leave ∧ leave > 0.0 ∧ enter < limit
+
+/** 1 / x, for a direction: a ray along an axis divides by nearly nothing instead of nothing. */
+fn inverse(x: float) → float
+    → 1.0 / (if positive(x) < 1.0e-12 then 1.0e-12 else x)
+
+/**
+ * The shape the ray meets first, within `limit`. The planes are tried one by one. The rest
+ * are in the leaves of a tree of boxes, whose nodes lie in the order a walk
+ * from the root visits them: a ray that reaches a node's box goes on to the
+ * next node, which is its first child, and one that misses goes to the node
+ * after everything below it. So the walk needs no memory of where it has been.
+ */
+fn nearest(shapes: Buffer<f32x4>, tree: Buffer<f32x4>, view: Buffer<f32x4>, o: f64x4, d: f64x4, limit: float) → Hit
+    var best = nearerOf(shapes, 0, view[8][0].toInt(), o, d, Hit(-1, limit))
+    let over = f64x4(inverse(d[0]), inverse(d[1]), inverse(d[2]), 0.0)
+    let nodes = tree.length ÷ 2
+    var node = 0
+    while node < nodes
+        let low = tree[2 * node]
+        let high = tree[2 * node + 1]
+        // The leaf's two numbers are taken apart as floats: whole numbers of 64 bits divide slowly on a graphics processor.
+        let first = floor(high[3] * 0.125)
+        if ¬reaches(low, high, o, over, best.distance)
+            node = low[3].toInt()
+        else if high[3] == 0.0
+            node += 1
+        else
+            best = nearerOf(shapes, first.toInt(), (high[3] - 8.0 * first).toInt(), o, d, best)
+            node = low[3].toInt()
+    → best
 
 /** The side of a box that `p` lies on, as the direction it faces. */
 fn boxNormal(low: f64x4, high: f64x4, p: f64x4) → f64x4
@@ -146,13 +224,75 @@ fn boxNormal(low: f64x4, high: f64x4, p: f64x4) → f64x4
             sign = if toLow < toHigh then -1.0 else 1.0
     → f64x4(if axis == 0 then sign else 0.0, if axis == 1 then sign else 0.0, if axis == 2 then sign else 0.0, 0.0)
 
-/** The direction the surface of a shape faces at the point `p` on it, of length 1. */
-fn normalAt(a: f64x4, b: f64x4, p: f64x4) → f64x4
+/** The direction the surface of shape `i` faces at the point `p` on it, of length 1. */
+fn normalAt(shapes: Buffer<f32x4>, i: int, p: f64x4) → f64x4
+    let a = shapes[3 * i]
+    let b = shapes[3 * i + 1]
     if a[3] == SPHERE
         → unit3(p - a)
     if a[3] == PLANE
         → unit3(b)
-    → boxNormal(a, b, p)
+    if a[3] == BOX
+        → boxNormal(a, b, p)
+    let c = shapes[3 * i + 2]
+    → if a[3] == SMOOTH then between(shapes, i, a, b, c, p) else unit3(cross3(b - a, c - a))
+
+/**
+ * The direction a smooth triangle faces at `p`: those of its three corners,
+ * each counted by how near `p` is to it, so that a surface of many flat
+ * pieces is lit as the round one it stands for.
+ */
+fn between(shapes: Buffer<f32x4>, i: int, a: f64x4, b: f64x4, c: f64x4, p: f64x4) → f64x4
+    let side1 = b - a
+    let side2 = c - a
+    let to = p - a
+    let d11 = dot3(side1, side1)
+    let d12 = dot3(side1, side2)
+    let d22 = dot3(side2, side2)
+    let whole = d11 * d22 - d12 * d12
+    let v = (d22 * dot3(to, side1) - d12 * dot3(to, side2)) / whole
+    let w = (d11 * dot3(to, side2) - d12 * dot3(to, side1)) / whole
+    let first = 3 * (shapes.length ÷ 6 + i)
+    → unit3(shapes[first] * (1.0 - v - w) + shapes[first + 1] * v + shapes[first + 2] * w)
+
+// ── pictures ─────────────────────────────────────────────────────────────
+
+/** The point of a picture `wide` by `high` that lies at (`u`, `v`), each in [0, 1[ from its top left corner. */
+fn texel(texels: Buffer<f32x4>, first: float, wide: float, high: float, u: float, v: float) → f64x4
+    let x = least(wide - 1.0, most(0.0, floor(u * wide)))
+    let y = least(high - 1.0, most(0.0, floor(v * high)))
+    → texels[(first + y * wide + x).toInt()]
+
+/** The part of `x` after the point, in [0, 1[. */
+fn fraction(x: float) → float
+    → x - floor(x)
+
+/** Where round a sphere the direction `n` points, as a place in a picture that is wrapped round it. */
+fn around(texels: Buffer<f32x4>, picture: f64x4, n: f64x4) → f64x4
+    let u = 0.5 + atan2(n[2], n[0]) / (2.0 * π)
+    let v = 0.5 - asin(least(1.0, most(-1.0, n[1]))) / π
+    → texel(texels, picture[0], picture[1], picture[2], u, v)
+
+/** A picture on the side of a box that faces along `n`: the whole picture on the whole side, upright. */
+fn onSide(texels: Buffer<f32x4>, picture: f64x4, low: f64x4, high: f64x4, p: f64x4, n: f64x4) → f64x4
+    let size = high - low
+    let at = p - low
+    if positive(n[2]) > 0.5
+        let u = at[0] / size[0]
+        → texel(texels, picture[0], picture[1], picture[2], if n[2] > 0.0 then u else 1.0 - u, 1.0 - at[1] / size[1])
+    if positive(n[0]) > 0.5
+        let u = at[2] / size[2]
+        → texel(texels, picture[0], picture[1], picture[2], if n[0] > 0.0 then 1.0 - u else u, 1.0 - at[1] / size[1])
+    → texel(texels, picture[0], picture[1], picture[2], at[0] / size[0], at[2] / size[2])
+
+/** The colour of a picture material at `p`: wrapped round a sphere, on the sides of a box, or laid out in tiles `tile` wide. */
+fn pictured(texels: Buffer<f32x4>, shapes: Buffer<f32x4>, i: int, picture: f64x4, tile: float, p: f64x4, n: f64x4) → f64x4
+    let a = shapes[3 * i]
+    if a[3] == SPHERE
+        → around(texels, picture, n)
+    if a[3] == BOX
+        → onSide(texels, picture, a, shapes[3 * i + 1], p, n)
+    → texel(texels, picture[0], picture[1], picture[2], fraction(p[0] / tile), fraction(p[2] / tile))
 
 // ── what a surface does with a ray ───────────────────────────────────────
 
@@ -170,32 +310,50 @@ fn throughGlass(d: f64x4, n: f64x4, ratio: float, chance: float) → f64x4
     let across = (d + n * cosine) * ratio
     → across - n * sqrt(positive(1.0 - dot3(across, across)))
 
+/** Whether a material scatters light every way, so that it is worth looking for a lamp from it. */
+fn scatters(kind: float) → bool
+    → kind == MATTE ∨ kind == CHECKER ∨ kind == PICTURE
+
 /**
  * The direction a ray that arrives along `d` goes on in, from a surface of the
- * given kind that faces along `n`. The fourth lane is -1 where the ray ends.
+ * given kind that faces along `n`. `other` is the second row of the material:
+ * its fourth lane is the index of glass or the fuzz of metal, and its first
+ * how rough glass is. The fourth lane of the result is -1 where the ray ends.
  */
-fn onward(kind: float, d: f64x4, n: f64x4, number: float, seed: int) → f64x4
+fn onward(kind: float, d: f64x4, n: f64x4, other: f64x4, seed: int) → f64x4
     let front = dot3(d, n) < 0.0
     let facing = if front then n else n * -1.0
     if kind == GLASS
-        → unit3(throughGlass(d, facing, if front then 1.0 / number else number, draw(seed, 5)))
+        let clear = throughGlass(d, facing, if front then 1.0 / other[3] else other[3], draw(seed, 5))
+        → unit3(unit3(clear) + anyDirection(seed, 6) * other[0])
     if kind == METAL
-        let out = unit3(mirrored(d, facing) + anyDirection(seed, 6) * number)
+        let out = unit3(mirrored(d, facing) + anyDirection(seed, 6) * other[3])
         → if dot3(out, facing) > 0.0 then out else f64x4(0.0, 0.0, 0.0, -1.0)
     // Matte: more light leaves straight out than along the surface.
     → unit3(facing + anyDirection(seed, 6) * 0.999)
 
-/** The part of the light that a surface passes on, at the point `p`. */
-fn tint(m: f64x4, other: f64x4, p: f64x4) → f64x4
+/** The part of the light that the surface of shape `i` passes on, at the point `p` where it faces along `n`. */
+fn tint(shapes: Buffer<f32x4>, materials: Buffer<f32x4>, texels: Buffer<f32x4>, i: int, p: f64x4, n: f64x4) → f64x4
+    let m = materials[2 * i]
+    let other = materials[2 * i + 1]
     if m[3] == GLASS
         → f64x4(1.0, 1.0, 1.0, 0.0)
+    if m[3] == PICTURE
+        → pictured(texels, shapes, i, m, other[0], p, n)
     if m[3] ≠ CHECKER
         → m
     let square = floor(p[0] + 1000.0).toInt() + floor(p[2] + 1000.0).toInt()
     → if square % 2 == 0 then m else other
 
-/** The light of the sky in the direction `d`: `view[6]` at the horizon and below, `view[7]` overhead. */
-fn sky(view: Buffer<f32x4>, d: f64x4) → f64x4
+/**
+ * The light of the sky in the direction `d`: `view[6]` at the horizon and
+ * below and `view[7]` overhead, or the picture that `view[8]` names, wrapped
+ * round the scene and `view[9][0]` times as bright.
+ */
+fn sky(view: Buffer<f32x4>, texels: Buffer<f32x4>, d: f64x4) → f64x4
+    let picture = view[8]
+    if picture[2] > 0.0
+        → around(texels, f64x4(picture[1], picture[2], picture[3], 0.0), d) * view[9][0]
     let up = sqrt(most(0.0, d[1]))
     → view[6] * (1.0 - up) + view[7] * up
 
@@ -203,9 +361,93 @@ fn sky(view: Buffer<f32x4>, d: f64x4) → f64x4
 fn brightest(c: f64x4) → float
     → most(c[0], most(c[1], c[2]))
 
+// ── looking at a lamp ────────────────────────────────────────────────────
+
+/** A point on a box, each part of its surface as likely as any other of the same size. */
+fn onBox(low: f64x4, high: f64x4, seed: int) → f64x4
+    let size = high - low
+    let x = size[1] * size[2]
+    let y = size[0] * size[2]
+    let pick = draw(seed, 11) * (x + y + size[0] * size[1])
+    let u = draw(seed, 12)
+    let v = draw(seed, 13)
+    let far = if draw(seed, 14) < 0.5 then 0.0 else 1.0
+    if pick < x
+        → low + f64x4(far * size[0], u * size[1], v * size[2], 0.0)
+    if pick < x + y
+        → low + f64x4(u * size[0], far * size[1], v * size[2], 0.0)
+    → low + f64x4(u * size[0], v * size[1], far * size[2], 0.0)
+
+/** A point on a triangle: shares of two sides, folded back where they leave it. */
+fn onTriangle(a: f64x4, b: f64x4, c: f64x4, seed: int) → f64x4
+    let u = draw(seed, 12)
+    let v = draw(seed, 13)
+    let s = if u + v > 1.0 then 1.0 - u else u
+    let t = if u + v > 1.0 then 1.0 - v else v
+    → a + (b - a) * s + (c - a) * t
+
+/** A point on the surface of shape `i`. */
+fn pointOn(shapes: Buffer<f32x4>, i: int, seed: int) → f64x4
+    let a = shapes[3 * i]
+    let b = shapes[3 * i + 1]
+    if a[3] == SPHERE
+        → a + anyDirection(seed, 12) * b[3]
+    if a[3] == BOX
+        → onBox(a, b, seed)
+    → onTriangle(a, b, shapes[3 * i + 2], seed)
+
+/** How large the surface of shape `i` is. */
+fn areaOf(shapes: Buffer<f32x4>, i: int) → float
+    let a = shapes[3 * i]
+    let b = shapes[3 * i + 1]
+    if a[3] == SPHERE
+        → 4.0 * π * b[3] * b[3]
+    if a[3] == BOX
+        let size = b - a
+        → 2.0 * (size[0] * size[1] + size[1] * size[2] + size[0] * size[2])
+    let n = cross3(b - a, shapes[3 * i + 2] - a)
+    → 0.5 * sqrt(dot3(n, n))
+
+/**
+ * The light that reaches the point `p`, on a matte surface facing along `n`,
+ * straight from one lamp chosen by chance: its colour, less for a lamp that
+ * is far, small or seen at a slant, and nothing where something is in the way.
+ *
+ * A path finds a lamp in two ways: by looking at it from here, and by running
+ * into it after it is scattered. Each way is counted by its share of the
+ * chance that both had of taking this direction (`lampChance` is the first,
+ * and a matte surface sends cos / π of its paths a given way), so the two
+ * together count the lamp once, and neither is wild where the other is sure.
+ */
+fn lampLight(shapes: Buffer<f32x4>, materials: Buffer<f32x4>, tree: Buffer<f32x4>, lamps: Buffer<i32>, view: Buffer<f32x4>, p: f64x4, n: f64x4, seed: int) → f64x4
+    let dark = f64x4(0.0, 0.0, 0.0, 0.0)
+    let count = lamps.length
+    if lamps[0] < 0
+        → dark
+    let lamp = lamps[least(count - 1.0, floor(draw(seed, 10) * count)).toInt()]
+    let q = pointOn(shapes, lamp, seed)
+    let apart = q - p
+    let far = sqrt(dot3(apart, apart))
+    let towards = apart * (1.0 / far)
+    let here = dot3(n, towards)
+    let there = positive(dot3(normalAt(shapes, lamp, q), towards))
+    if here ≤ 0.0 ∨ there ≤ 0.0
+        → dark
+    let between = nearest(shapes, tree, view, p, towards, far * 1.001)
+    if between.index ≠ lamp ∨ between.distance < far * 0.999
+        → dark
+    → materials[2 * lamp] * (here / (π * (lampChance(shapes, lamps, lamp, far, there) + here / π)))
+
+/**
+ * The chance, for each part of all directions, that `lampLight` looks at the
+ * point of the lamp that lies `far` away and is seen at the cosine `slant`.
+ */
+fn lampChance(shapes: Buffer<f32x4>, lamps: Buffer<i32>, lamp: int, far: float, slant: float) → float
+    → far * far / (areaOf(shapes, lamp) * most(slant, 1.0e-6) * lamps.length)
+
 // ── a path ───────────────────────────────────────────────────────────────
 
-/** The ray's origin for the picture point (`x`, `y`): on the lens, which is a disc. */
+/** The ray's origin: a point on the lens, which is a disc. */
 fn onLens(view: Buffer<f32x4>, seed: int) → f64x4
     let turn = 2.0 * π * draw(seed, 3)
     let r = sqrt(draw(seed, 4))
@@ -216,7 +458,8 @@ fn onLens(view: Buffer<f32x4>, seed: int) → f64x4
  * (`x`, `y`) of a picture `width` by `height`. `sample` numbers the path:
  * each number gives another path, and the same number the same one.
  */
-pub fn radiance(shapes: Buffer<f32x4>, materials: Buffer<f32x4>, view: Buffer<f32x4>, x: int, y: int, width: int, height: int, sample: int) → f64x4
+pub fn radiance(shapes: Buffer<f32x4>, materials: Buffer<f32x4>, tree: Buffer<f32x4>, lamps: Buffer<i32>, texels: Buffer<f32x4>, view: Buffer<f32x4>,
+                x: int, y: int, width: int, height: int, sample: int) → f64x4
     var seed = step(step(x * 9781 + y * 6271) + sample * 26699)
     let across = (x + draw(seed, 1)) / width
     let down = (y + draw(seed, 2)) / height
@@ -224,25 +467,144 @@ pub fn radiance(shapes: Buffer<f32x4>, materials: Buffer<f32x4>, view: Buffer<f3
     var direction = unit3(view[1] + view[2] * across + view[3] * down - origin)
     var through = f64x4(1.0, 1.0, 1.0, 0.0)
     var light = f64x4(0.0, 0.0, 0.0, 0.0)
+    // Whether the surface the path last left looked at the lamps itself, and its chance of sending the path this way.
+    var looked = false
+    var chance = 0.0
     for bounce in [0, DEPTH[
         seed = step(seed)
-        let which = nearest(shapes, origin, direction)
-        if which < 0
-            → light + through * sky(view, direction)
-        let a = shapes[2 * which]
-        let b = shapes[2 * which + 1]
-        let m = materials[2 * which]
-        let other = materials[2 * which + 1]
+        let h = nearest(shapes, tree, view, origin, direction, FAR)
+        if h.index < 0
+            → light + through * sky(view, texels, direction)
+        let m = materials[2 * h.index]
         if m[3] == LAMP
-            → light + through * m
-        let p = origin + direction * hit(a, b, origin, direction)
-        let out = onward(m[3], direction, normalAt(a, b, p), other[3], seed)
-        through = through * tint(m, other, p)
+            if ¬looked ∨ shapes[3 * h.index][3] == PLANE
+                → light + through * m
+            let slant = positive(dot3(normalAt(shapes, h.index, origin + direction * h.distance), direction))
+            → light + through * m * (chance / (chance + lampChance(shapes, lamps, h.index, h.distance, slant)))
+        let p = origin + direction * h.distance
+        let n = normalAt(shapes, h.index, p)
+        let facing = if dot3(direction, n) < 0.0 then n else n * -1.0
+        through = through * tint(shapes, materials, texels, h.index, p, n)
+        looked = scatters(m[3])
+        if looked
+            light = light + through * lampLight(shapes, materials, tree, lamps, view, p, facing, seed)
+        let out = onward(m[3], direction, n, materials[2 * h.index + 1], seed)
         // A path that carries little light is ended by chance, and one that goes on carries more to make up.
         let keep = if bounce < 3 then 1.0 else least(1.0, brightest(through))
         if out[3] < 0.0 ∨ draw(seed, 8) ≥ keep
             → light
         through = through * (1.0 / keep)
+        chance = most(0.0, dot3(facing, out)) / π
         origin = p
         direction = out
     → light
+
+// ── what the eye sees first ──────────────────────────────────────────────
+
+/** The ray through the middle of the picture point (`x`, `y`), from the middle of the lens. */
+fn middleRay(view: Buffer<f32x4>, x: int, y: int, width: int, height: int) → f64x4
+    → unit3(view[1] + view[2] * ((x + 0.5) / width) + view[3] * ((y + 0.5) / height) - view[0])
+
+/**
+ * What is seen through the middle of the picture point (`x`, `y`): the ray
+ * is followed through glass and off mirrors to the first surface that
+ * scatters light, or a lamp. With `colour` false the answer is the direction
+ * that surface faces and, in the fourth lane, how far the ray went: zero for
+ * the sky. With `colour` true it is the colour of the surface, white for a
+ * lamp and the sky, and 1 in the fourth lane where there is a surface.
+ */
+fn seen(shapes: Buffer<f32x4>, materials: Buffer<f32x4>, tree: Buffer<f32x4>, texels: Buffer<f32x4>, view: Buffer<f32x4>,
+        x: int, y: int, width: int, height: int, colour: bool) → f64x4
+    var o = view[0]
+    var d = middleRay(view, x, y, width, height)
+    var gone = 0.0
+    for bounce in [0, 6[
+        let h = nearest(shapes, tree, view, o, d, FAR)
+        if h.index < 0
+            → if colour then f64x4(1.0, 1.0, 1.0, 0.0) else f64x4(0.0, 0.0, 0.0, 0.0)
+        let m = materials[2 * h.index]
+        let p = o + d * h.distance
+        let n = normalAt(shapes, h.index, p)
+        gone += h.distance
+        if scatters(m[3]) ∧ colour
+            let c = tint(shapes, materials, texels, h.index, p, n)
+            → f64x4(c[0], c[1], c[2], 1.0)
+        if m[3] == LAMP ∧ colour
+            → f64x4(1.0, 1.0, 1.0, 1.0)
+        if scatters(m[3]) ∨ m[3] == LAMP
+            → f64x4(n[0], n[1], n[2], gone)
+        let front = dot3(d, n) < 0.0
+        let facing = if front then n else n * -1.0
+        let index = materials[2 * h.index + 1][3]
+        d = unit3(if m[3] == METAL then mirrored(d, facing) else throughGlass(d, facing, if front then 1.0 / index else index, 2.0))
+        o = p
+    → if colour then f64x4(1.0, 1.0, 1.0, 0.0) else f64x4(0.0, 0.0, 0.0, 0.0)
+
+/** Which way the surface seen through (`x`, `y`) faces, and how far off it is: see `seen`. */
+pub fn surfaceAt(shapes: Buffer<f32x4>, materials: Buffer<f32x4>, tree: Buffer<f32x4>, texels: Buffer<f32x4>, view: Buffer<f32x4>,
+                 x: int, y: int, width: int, height: int) → f64x4
+    → seen(shapes, materials, tree, texels, view, x, y, width, height, false)
+
+/** The colour of the surface seen through (`x`, `y`): see `seen`. */
+pub fn colourAt(shapes: Buffer<f32x4>, materials: Buffer<f32x4>, tree: Buffer<f32x4>, texels: Buffer<f32x4>, view: Buffer<f32x4>,
+                x: int, y: int, width: int, height: int) → f64x4
+    → seen(shapes, materials, tree, texels, view, x, y, width, height, true)
+
+// ── noise ────────────────────────────────────────────────────────────────
+
+/** How much the point 0, 1 or 2 steps off counts in a mean of five. */
+fn share(off: int) → float
+    → if off == 0 then 0.375 else if off == 1 ∨ off == -1 then 0.25 else 0.0625
+
+/** How alike two points of a picture are in what is seen there, from 1 for the same surface to 0 across an edge. */
+fn alike(a: f64x4, b: f64x4) → float
+    if a[3] == 0.0 ∨ b[3] == 0.0
+        → if a[3] == b[3] then 1.0 else 0.0
+    let facing = most(0.0, dot3(a, b))
+    let same = facing * facing * facing * facing
+    → same * same * same * same * exp(-positive(a[3] - b[3]) / (0.02 * a[3]))
+
+/** How bright a light is to the eye. */
+fn brightness(c: f64x4) → float
+    → 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]
+
+/**
+ * The light at (`x`, `y`), no brighter than one and a half times the mean of the eight
+ * points around it: a point far brighter than its neighbours is one rare path
+ * that found a lamp, and would stay a speck however the rest is smoothed.
+ */
+pub fn calmed(light: Buffer<f32x4>, x: int, y: int, width: int, height: int) → f64x4
+    let here = light[y * width + x]
+    var around = 0.0
+    for dy in [-1, 1]
+        for dx in [-1, 1]
+            let px = min(width - 1, max(0, x + dx))
+            let py = min(height - 1, max(0, y + dy))
+            if dx ≠ 0 ∨ dy ≠ 0
+                around += brightness(light[py * width + px]) * 0.1875
+    let mine = brightness(here)
+    → if mine > around ∧ mine > 0.0 then here * (around / mine) else here
+
+/**
+ * The light at (`x`, `y`) as the mean of the 25 points around it that are
+ * `step` apart, each counted by how alike it is to the middle one: in the
+ * surface seen there, and in its light, where a difference of `sharp`
+ * times the light itself, or more, counts for little. Edges stay, and noise within a surface goes.
+ */
+pub fn smoothed(light: Buffer<f32x4>, surface: Buffer<f32x4>, x: int, y: int, width: int, height: int, step: int, sharp: float) → f64x4
+    let here = light[y * width + x]
+    let faces = surface[y * width + x]
+    let wide = sharp * (brightness(here) + 0.05)
+    var total = f64x4(0.0, 0.0, 0.0, 0.0)
+    var weight = 0.0
+    for dy in [-2, 2]
+        for dx in [-2, 2]
+            let px = x + dx * step
+            let py = y + dy * step
+            if px ≥ 0 ∧ px < width ∧ py ≥ 0 ∧ py < height
+                let there = light[py * width + px]
+                let apart = there - here
+                let w = share(dx) * share(dy) * alike(faces, surface[py * width + px]) * exp(-dot3(apart, apart) / (wide * wide))
+                total = total + there * w
+                weight += w
+    → total * (1.0 / weight)

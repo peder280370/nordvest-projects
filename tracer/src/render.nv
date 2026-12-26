@@ -4,6 +4,7 @@
  *
  *     let film = Renderer(1280, 720).render(scene, 256)
  *     let picture = film.picture()               // what a screen shows
+ *     let clean = film.denoised().picture()      // with the noise smoothed away
  *
  * The work is done in passes of a few paths a point, so that a pass is a
  * kernel of a moment and `eachPass` can say how far the picture has come.
@@ -13,12 +14,26 @@ import tracer.scene
 import tracer.trace
 
 /** One pass: `count` more paths through each point, numbered from `first`, added to `sum`. */
-fn pass(packed: Packed, sum: Buffer<f32x4>, width: int, height: int, first: int, count: int) → Buffer<f32x4>
-    let shapes = packed.shapes
-    let materials = packed.materials
-    let view = packed.view
-    → [sum[y * width + x] + (∑ s ∈ [0, count[: radiance(shapes, materials, view, x, y, width, height, first + s))
+fn pass(world: World, sum: Buffer<f32x4>, width: int, height: int, first: int, count: int) → Buffer<f32x4>
+    let shapes = world.shapes
+    let materials = world.materials
+    let tree = world.tree
+    let lamps = world.lamps
+    let texels = world.texels
+    let view = world.view
+    → [sum[y * width + x] + (∑ s ∈ [0, count[: radiance(shapes, materials, tree, lamps, texels, view, x, y, width, height, first + s))
        for y ∈ [0, height[ for x ∈ [0, width[ gpu]
+
+/** What is seen at each point: the direction the surface faces and how far off it is, or with `colour` its colour. */
+fn guide(world: World, width: int, height: int, colour: bool) → Buffer<f32x4>
+    let shapes = world.shapes
+    let materials = world.materials
+    let tree = world.tree
+    let texels = world.texels
+    let view = world.view
+    if colour
+        → [colourAt(shapes, materials, tree, texels, view, x, y, width, height) for y ∈ [0, height[ for x ∈ [0, width[ gpu]
+    → [surfaceAt(shapes, materials, tree, texels, view, x, y, width, height) for y ∈ [0, height[ for x ∈ [0, width[ gpu]
 
 /** A value of light as a screen shows it, in [0, 255]: the filmic curve of Narkowicz, then the gamma of sRGB. */
 fn shown(light: float) → int
@@ -31,8 +46,25 @@ fn shown(light: float) → int
 fn developed(sum: f64x4, scale: float) → int
     → shown(sum[0] * scale) * 65536 + shown(sum[1] * scale) * 256 + shown(sum[2] * scale)
 
-/** The light that `samples` paths through each point brought, summed and not yet a picture. */
-pub class Film(pub width: int, pub height: int, pub samples: int, pub sum: Buffer<f32x4>)
+/** The least a colour counts as, when light is divided by it. */
+fn floored(c: float) → float
+    → if c < 0.02 then 0.02 else c
+
+/** The light that fell on a surface: what left it, without the surface's own colour. */
+fn fallen(light: f64x4, colour: f64x4, scale: float) → f64x4
+    → f64x4(light[0] * scale / floored(colour[0]), light[1] * scale / floored(colour[1]), light[2] * scale / floored(colour[2]), 0.0)
+
+/** The light that leaves a surface of that colour, when `light` fell on it. */
+fn left(light: f64x4, colour: f64x4, scale: float) → f64x4
+    → f64x4(light[0] * scale * floored(colour[0]), light[1] * scale * floored(colour[1]), light[2] * scale * floored(colour[2]), 0.0)
+
+/**
+ * The light that `samples` paths through each point brought, summed and not
+ * yet a picture. `surface` and `colour` say what is seen at each point
+ * (`surfaceAt` and `colourAt` in `trace`), for `denoised`.
+ */
+pub class Film(pub width: int, pub height: int, pub samples: int, pub sum: Buffer<f32x4>,
+               pub surface: Buffer<f32x4>, pub colour: Buffer<f32x4>)
 
     /**
      * The picture, a point as 0xRRGGBB, row after row from the top.
@@ -44,6 +76,34 @@ pub class Film(pub width: int, pub height: int, pub samples: int, pub sum: Buffe
         let scale = exposure / samples
         → [developed(light[i], scale) for i ∈ [0, width * height[ gpu]
 
+    /**
+     * The film with its noise smoothed away: each point becomes a mean of the
+     * points around it that show the same surface in much the same light,
+     * `rounds` times over, twice as far each time. The colours of the surfaces
+     * are taken out first and put back after, so a pattern stays sharp, and
+     * a point far brighter than all around it is first brought down to them.
+     * `sharp` is how large a difference in light is smoothed over, as a share
+     * of the light: less keeps more of the shadows' edges, and of the noise.
+     */
+    pub fn denoised(rounds: int = 4, sharp: float = 1.0) → Film
+        requires samples > 0 ∧ rounds ≥ 0 ∧ sharp > 0.0
+        let paint = colour
+        let faces = surface
+        let summed = sum
+        let w = width
+        let h = height
+        let one = 1.0 / samples
+        let raw = [fallen(summed[i], paint[i], one) for i ∈ [0, w * h[ gpu]
+        var light = [calmed(raw, x, y, w, h) for y ∈ [0, h[ for x ∈ [0, w[ gpu]
+        for round in [0, rounds[
+            let step = 2^round
+            let keep = sharp / step
+            let before = light
+            light = [smoothed(before, faces, x, y, w, h, step, keep) for y ∈ [0, h[ for x ∈ [0, w[ gpu]
+        let after = light
+        let back = samples * 1.0
+        → Film(width, height, samples, [left(after[i], paint[i], back) for i ∈ [0, w * h[ gpu], surface, colour)
+
 /** Renders pictures `width` by `height`. */
 pub class Renderer(pub width: int, pub height: int, pub perPass: int = 8)
     requires width > 0 ∧ height > 0 ∧ perPass > 0
@@ -54,12 +114,12 @@ pub class Renderer(pub width: int, pub height: int, pub perPass: int = 8)
      */
     pub fn render(scene: Scene, samples: int, eachPass: (int) → () = n → ()) → Film
         requires samples > 0
-        let packed = scene.pack(width / height)
+        let world = scene.pack(width / height)
         var sum = Buffer<f32x4>(width * height)
         var done = 0
         while done < samples
             let count = min(perPass, samples - done)
-            sum = pass(packed, sum, width, height, done, count)
+            sum = pass(world, sum, width, height, done, count)
             done += count
             eachPass(done)
-        → Film(width, height, samples, sum)
+        → Film(width, height, samples, sum, guide(world, width, height, false), guide(world, width, height, true))

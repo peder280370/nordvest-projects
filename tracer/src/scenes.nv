@@ -1,14 +1,17 @@
 /**
  * Scenes to render, by name.
  *
- *     sceneNames()              → ["spheres", "box", "jewels"]
+ *     sceneNames()              → ["spheres", "box", "jewels", "knot", "gallery"]
  *     sceneNamed("spheres")     → Scene?
+ *     modelScene(mesh)          → Scene, a model from a file on a floor
  */
 
 import tracer.vec
 import tracer.shapes
 import tracer.camera
 import tracer.scene
+import tracer.picture
+import tracer.mesh
 
 /** Numbers in [0, 1[ that are the same on every run, for placing things as if by chance. */
 class Dice(var state: int = 20261226)
@@ -23,7 +26,7 @@ class Dice(var state: int = 20261226)
 
 /** The names `sceneNamed` knows. */
 pub fn sceneNames() → [str]
-    → ["spheres", "box", "jewels"]
+    → ["spheres", "box", "jewels", "knot", "gallery"]
 
 /**
  * The scene of that name.
@@ -35,6 +38,8 @@ pub fn sceneNamed(name: str) → Scene?
         "spheres": spheres()
         "box":     box()
         "jewels":  jewels()
+        "knot":    knot()
+        "gallery": gallery()
         _:         nil
 
 /** What a small sphere of the field is made of: mostly matte, some metal, a few of glass. */
@@ -83,7 +88,7 @@ fn box() → Scene
     scene.add(Plane(Vec3(0.0, 0.0, 9.5), Vec3(0.0, 0.0, -1.0), white))
     scene.add(Plane(Vec3(-2.5, 0.0, 0.0), Vec3(1.0, 0.0, 0.0), Matte(Color(0.65, 0.05, 0.05))))
     scene.add(Plane(Vec3(2.5, 0.0, 0.0), Vec3(-1.0, 0.0, 0.0), Matte(Color(0.12, 0.45, 0.15))))
-    scene.add(Box(Vec3(-0.8, 4.98, -0.6), Vec3(0.8, 5.2, 1.0), Lamp(Color(1.0, 0.9, 0.75), 14.0)))
+    scene.add(Box(Vec3(-0.8, 4.999, -0.6), Vec3(0.8, 5.2, 1.0), Lamp(Color(1.0, 0.9, 0.75), 14.0)))
     scene.add(Box(Vec3(-1.7, 0.0, -1.6), Vec3(-0.2, 3.0, -0.3), Metal(Color.grey(0.9), 0.02)))
     scene.add(Box(Vec3(0.3, 0.0, -0.4), Vec3(1.7, 1.2, 1.0), white))
     scene.add(Sphere(Vec3(1.0, 1.9, 0.3), 0.7, Glass(1.5)))
@@ -105,4 +110,116 @@ fn jewels() → Scene
         let center = Vec3(3.0 * cos(angle), 0.6, 3.0 * sin(angle))
         let material = if k % 2 == 0 then Glass(1.3 + 1.1 * dice.roll()) else Metal(dice.color(0.5, 1.0), 0.05)
         scene.add(Sphere(center, 0.6, material))
+    → scene
+
+/** An evening sky as a picture to wrap round a scene: dark overhead, a band of light at the horizon and a glow where the sun went down. */
+fn dusk() → Picture
+    let wide = 512
+    let high = 256
+    → Picture(wide, high, [duskAt((x + 0.5) / wide, (y + 0.5) / high) for y in [0, high[ for x in [0, wide[])
+
+/** The light of the evening sky at a place in its picture: `u` round the horizon, `v` from straight up to straight down. */
+fn duskAt(u: float, v: float) → Color
+    let height = 1.0 - 2.0 * v
+    if height < 0.0
+        → Color(0.05, 0.045, 0.05)
+    let band = exp(-height * 5.0)
+    let turn = min((u - 0.62).abs(), 1.0 - (u - 0.62).abs())
+    let glow = exp(-(turn * turn * 30.0 + height * height * 9.0))
+    → Color(0.06, 0.09, 0.2) + Color(0.75, 0.42, 0.3) * band + Color(4.0, 2.2, 1.0) * glow
+
+/** A tube of gold tied in a trefoil knot, 7680 triangles, with balls of clear and frosted glass, under an evening sky. */
+fn knot() → Scene
+    let camera = Camera.build
+        from = Vec3(-1.6, 1.9, 7.6)
+        at   = Vec3(0.0, 1.35, 0.0)
+        fov  = 36.0
+    let scene = Scene(camera)
+    scene.backdrop = dusk()
+    scene.add(Plane(Vec3(0.0, 0.0, 0.0), Vec3(0.0, 1.0, 0.0), Checker(Color.grey(0.55), Color(0.2, 0.22, 0.3))))
+    scene.addAll(Mesh.knot(2, 3).fitted(Vec3(0.0, 1.3, 0.0), 3.4).shapes(Metal(Color(1.0, 0.77, 0.34), 0.08)))
+    scene.add(Sphere(Vec3(-2.7, 0.6, 1.6), 0.6, Frosted(1.5, 0.25)))
+    scene.add(Sphere(Vec3(2.6, 0.5, 1.9), 0.5, Glass(1.5)))
+    scene.add(Sphere(Vec3(0.3, 0.35, 2.9), 0.35, Matte(Color(0.7, 0.15, 0.12))))
+    → scene
+
+/** A picture of coloured bars and a ring, for a frame that has no file to show. */
+fn testCard() → Picture
+    let wide = 160
+    let high = 90
+    → Picture(wide, high, [cardAt(x, y, wide, high) for y in [0, high[ for x in [0, wide[])
+
+fn cardAt(x: int, y: int, wide: int, high: int) → Color
+    let fromMiddle = sqrt((x - wide / 2.0)^2 + (y - high / 2.0)^2)
+    if fromMiddle > high * 0.3 ∧ fromMiddle < high * 0.36
+        → Color.grey(0.9)
+    let bars = [Color(0.8, 0.8, 0.1), Color(0.1, 0.7, 0.7), Color(0.1, 0.65, 0.1), Color(0.7, 0.1, 0.7), Color(0.75, 0.1, 0.1), Color(0.1, 0.1, 0.7)]
+    → bars[x * bars.length ÷ wide]
+
+/** The seas and lands of a small world, to wrap round a ball: bands of blue and green that wander with the place. */
+fn globe() → Picture
+    let wide = 1536
+    let high = 768
+    → Picture(wide, high, [globeAt(2.0 * π * x / wide, π * y / high) for y in [0, high[ for x in [0, wide[])
+
+fn globeAt(round: float, down: float) → Color
+    let land = sin(3.0 * round + 2.0 * sin(2.0 * down)) * sin(4.0 * down + cos(2.0 * round))
+    if down < 0.35 ∨ down > π - 0.3
+        → Color.grey(0.85)
+    → if land > 0.25 then Color(0.2, 0.5, 0.15) else Color(0.05, 0.15, 0.55)
+
+/** The picture in a file of `pictures/`, or the test card where the tracer does not run beside them. */
+fn hung(name: str) → Picture
+    → Picture.read("pictures/{name}.png").value() ?? testCard()
+
+/**
+ * A room with the tracer's own pictures on its wall, lit by two lamps in the
+ * ceiling: a globe, a block of frosted glass and a gold knot stand on the floor.
+ */
+fn gallery() → Scene
+    let camera = Camera.build
+        from = Vec3(0.6, 2.3, 8.6)
+        at   = Vec3(0.0, 2.1, 0.0)
+        fov  = 44.0
+    let black = Color.grey(0.0)
+    let scene = Scene(camera, black, black)
+    let wall = Matte(Color.grey(0.78))
+    scene.add(Plane(Vec3(0.0, 0.0, 0.0), Vec3(0.0, 1.0, 0.0), Pictured(boards(), 2.0)))
+    scene.add(Plane(Vec3(0.0, 5.0, 0.0), Vec3(0.0, -1.0, 0.0), wall))
+    scene.add(Plane(Vec3(0.0, 0.0, -3.0), Vec3(0.0, 0.0, 1.0), wall))
+    scene.add(Plane(Vec3(0.0, 0.0, 9.5), Vec3(0.0, 0.0, -1.0), wall))
+    scene.add(Plane(Vec3(-5.0, 0.0, 0.0), Vec3(1.0, 0.0, 0.0), Matte(Color(0.55, 0.6, 0.7))))
+    scene.add(Plane(Vec3(5.0, 0.0, 0.0), Vec3(-1.0, 0.0, 0.0), Matte(Color(0.7, 0.6, 0.5))))
+    for x in [-2.5, 2.5]
+        scene.add(Box(Vec3(x - 0.5, 4.999, 0.5), Vec3(x + 0.5, 5.2, 1.5), Lamp(Color(1.0, 0.93, 0.82), 26.0)))
+    for (k, name) in ["spheres", "box", "jewels"].enumerate()
+        let middle = -3.1 + 3.1 * k
+        scene.add(Box(Vec3(middle - 1.33, 1.75, -3.0), Vec3(middle + 1.33, 3.25, -2.95), Pictured(hung(name), 1.0)))
+        scene.add(Box(Vec3(middle - 1.4, 1.68, -3.0), Vec3(middle + 1.4, 3.32, -2.97), Metal(Color(0.8, 0.65, 0.4), 0.3)))
+    scene.add(Sphere(Vec3(-2.6, 0.8, 1.2), 0.8, Pictured(globe(), 1.0)))
+    scene.add(Box(Vec3(1.9, 0.0, 0.6), Vec3(3.1, 1.6, 1.4), Frosted(1.5, 0.12)))
+    scene.addAll(Mesh.knot(2, 3, 160, 12).fitted(Vec3(0.2, 0.75, 2.2), 1.9).shapes(Metal(Color(1.0, 0.77, 0.34), 0.05)))
+    → scene
+
+/** A floor of boards, as a picture to lay out in tiles. */
+fn boards() → Picture
+    let size = 128
+    → Picture(size, size, [boardAt(x, y, size) for y in [0, size[ for x in [0, size[])
+
+fn boardAt(x: int, y: int, size: int) → Color
+    let board = x * 4 ÷ size
+    let grain = 0.04 * sin(y * 0.9 + board * 2.0) + 0.03 * sin(y * 0.23 + board)
+    let gap = x * 4 % size < 3 ∨ (y + board * 37) % size < 2
+    → if gap then Color(0.12, 0.08, 0.05) else Color(0.45 + grain + 0.04 * board, 0.3 + grain, 0.17 + grain * 0.5)
+
+/** A model from a file, three units across, in gold on a checked floor under a lamp and a day sky. */
+pub fn modelScene(mesh: Mesh) → Scene
+    let camera = Camera.build
+        from = Vec3(3.2, 3.0, 6.4)
+        at   = Vec3(0.0, 1.2, 0.0)
+        fov  = 36.0
+    let scene = Scene(camera)
+    scene.add(Plane(Vec3(0.0, 0.0, 0.0), Vec3(0.0, 1.0, 0.0), Checker(Color.grey(0.8), Color.grey(0.35))))
+    scene.add(Sphere(Vec3(-4.0, 7.0, 4.0), 1.2, Lamp(Color(1.0, 0.95, 0.85), 30.0)))
+    scene.addAll(mesh.fitted(Vec3(0.0, 0.0, 0.0), 3.0).standing(0.0, 0.0).shapes(Metal(Color(1.0, 0.77, 0.34), 0.12)))
     → scene

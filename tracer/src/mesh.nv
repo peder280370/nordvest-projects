@@ -1,0 +1,149 @@
+/**
+ * Shapes made of many triangles: from a model file, or wound by a rule.
+ *
+ *     Mesh.readObj("teapot.obj")?         a Wavefront OBJ file
+ *     Mesh.knot(2, 3)                     a tube tied in a knot
+ *     mesh.fitted(Vec3(0.0, 1.0, 0.0), 2.0)   moved and scaled to be 2 across, centred there
+ *     mesh.standing(0.0, 0.0)             moved to stand on the floor
+ *     mesh.shapes(Metal(gold, 0.1))       → [Shape], for Scene.addAll
+ */
+
+import tracer.vec
+import tracer.shapes
+import std.fs
+
+/** A corner of a face: where it is, and the direction the surface faces there, all zero where the file does not say. */
+pub struct Corner(pub at: Vec3, pub normal: Vec3)
+
+/** One triangle of a mesh. */
+pub struct Face(pub a: Corner, pub b: Corner, pub c: Corner)
+
+    /** Whether the face is a piece of a round surface: its corners say which way that faces. */
+    pub fn smooth → bool
+        → ∀ k ∈ [a, b, c]: k.normal.length > 0.0
+
+    /** The face scaled by `scale` about `middle`, which is then moved to `centre`. */
+    pub fn placed(middle: Vec3, scale: float, centre: Vec3) → Face
+        → Face(Corner(centre + (a.at - middle) * scale, a.normal), Corner(centre + (b.at - middle) * scale, b.normal),
+               Corner(centre + (c.at - middle) * scale, c.normal))
+
+    /** The face as a shape of that material. */
+    pub fn shape(material: Material) → Shape
+        if smooth
+            → Smooth(a.at, b.at, c.at, a.normal, b.normal, c.normal, material)
+        → Triangle(a.at, b.at, c.at, material)
+
+/** Entry `n` of a list as an OBJ file counts: from 1, or back from the end when negative. */
+fn counted(list: [Vec3], n: int) → Vec3?
+    → list.get(if n < 0 then list.length + n else n - 1)
+
+/** The corner a face of an OBJ file names: `7`, `7/2`, `7//3` or `7/2/3`, the third being its normal. */
+fn corner(word: str, points: [Vec3], normals: [Vec3]) → Corner?
+    let parts = word.split("/")
+    let at = parts[0].toInt() ?|> counted(points, _) ?? → nil
+    let normal = parts.get(2) ?|> _.toInt() ?|> counted(normals, _) ?? Vec3(0.0, 0.0, 0.0)
+    → Corner(at, normal)
+
+/** The three numbers after the `v` of a line. */
+fn pointOf(words: [str]) → Vec3?
+    let x = words.get(1) ?|> _.toFloat() ?? → nil
+    let y = words.get(2) ?|> _.toFloat() ?? → nil
+    let z = words.get(3) ?|> _.toFloat() ?? → nil
+    → Vec3(x, y, z)
+
+/** The least and the most of each of x, y and z over the corners. */
+fn extent(faces: [Face]) → (Vec3, Vec3)
+    var low = faces[0].a.at
+    var high = faces[0].a.at
+    for f in faces
+        for p in [f.a.at, f.b.at, f.c.at]
+            low = Vec3(min(low.x, p.x), min(low.y, p.y), min(low.z, p.z))
+            high = Vec3(max(high.x, p.x), max(high.y, p.y), max(high.z, p.z))
+    → (low, high)
+
+/** Triangles that together are one thing. */
+pub class Mesh(pub faces: [Face])
+
+    /**
+     * The mesh that the text of a Wavefront OBJ file describes: its `v`, `vn`
+     * and `f` lines. A face of more than three corners becomes a fan of
+     * triangles, and one whose corners name normals is smooth. Texture
+     * places, groups and materials are passed over.
+     *
+     * Err: a line names a point that is not there, or the text has no faces.
+     */
+    pub static fn parseObj(text: str) → Result<Mesh>
+        var points: [Vec3] = []
+        var normals: [Vec3] = []
+        var faces: [Face] = []
+        for (number, line) in text.split("\n").enumerate()
+            let words = line.trim().split(" ").filter(w → w ≠ "")
+            if words.length > 0 ∧ words[0] == "v"
+                points.push(pointOf(words) ?? → Err("obj: line {number + 1} is no point"))
+            if words.length > 0 ∧ words[0] == "vn"
+                normals.push(pointOf(words) ?? → Err("obj: line {number + 1} is no direction"))
+            if words.length > 3 ∧ words[0] == "f"
+                let corners = [corner(w, points, normals) ?? → Err("obj: line {number + 1} names a point that is not there") for w in words[1, words.length - 1]]
+                faces.pushAll([Face(corners[0], corners[k], corners[k + 1]) for k in [1, corners.length - 1[])
+        → if faces.length == 0 then Err("obj: no faces") else Ok(Mesh(faces))
+
+    /**
+     * The mesh in a Wavefront OBJ file.
+     *
+     * Err: the file cannot be read, or `parseObj` finds it wrong.
+     */
+    pub static fn readObj(path: str) → Result<Mesh>
+        let text = readText(path) ?? → Err("cannot read {path}")
+        → Mesh.parseObj(text)
+
+    /**
+     * A tube wound `p` times round the axis of a ring and `q` times through
+     * its hole: (2, 3) is the trefoil knot. `around` segments along the tube
+     * and `across` round it, two triangles each.
+     */
+    pub static fn knot(p: int, q: int, around: int = 240, across: int = 16, thickness: float = 0.22) → Mesh
+        requires around ≥ 3 ∧ across ≥ 3 ∧ thickness > 0.0
+        let ring = [Mesh.ringAt(p, q, 2.0 * π * i / around, across, thickness) for i in [0, around[]
+        var faces: [Face] = []
+        for i in [0, around[
+            let here = ring[i]
+            let next = ring[(i + 1) % around]
+            for j in [0, across[
+                let k = (j + 1) % across
+                faces.push(Face(here[j], next[j], next[k]))
+                faces.push(Face(here[j], next[k], here[k]))
+        → Mesh(faces)
+
+    /** The middle of the knot's tube at the angle `t`. */
+    static fn along(p: int, q: int, t: float) → Vec3
+        let r = 1.0 + 0.45 * cos(q * t)
+        → Vec3(r * cos(p * t), 0.45 * sin(q * t), r * sin(p * t))
+
+    /** The points round the tube where it passes the angle `t`. */
+    static fn ringAt(p: int, q: int, t: float, across: int, thickness: float) → [Corner]
+        let centre = Mesh.along(p, q, t)
+        let ahead = (Mesh.along(p, q, t + 0.001) - centre).unit()
+        let side = ahead.cross(Vec3(0.0, 1.0, 0.0)).unit()
+        let up = side.cross(ahead)
+        let out = [side * cos(2.0 * π * j / across) + up * sin(2.0 * π * j / across) for j in [0, across[]
+        → [Corner(centre + o * thickness, o) for o in out]
+
+    /** The mesh moved and scaled evenly, so that its longest side is `size` and its middle is at `centre`. */
+    pub fn fitted(centre: Vec3, size: float) → Mesh
+        requires faces.length > 0 ∧ size > 0.0
+        let (low, high) = extent(faces)
+        let span = high - low
+        let scale = size / max(span.x, max(span.y, span.z))
+        let middle = (low + high) * 0.5
+        → Mesh([f.placed(middle, scale, centre) for f in faces])
+
+    /** The mesh as large, moved so that its lowest point is at height 0 and its middle above `x`, `z`: standing on a floor. */
+    pub fn standing(x: float, z: float) → Mesh
+        requires faces.length > 0
+        let (low, high) = extent(faces)
+        let middle = (low + high) * 0.5
+        → Mesh([f.placed(middle, 1.0, Vec3(x, middle.y - low.y, z)) for f in faces])
+
+    /** The triangles as shapes of one material. */
+    pub fn shapes(material: Material) → [Shape]
+        → [f.shape(material) for f in faces]

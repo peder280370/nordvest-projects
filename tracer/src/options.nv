@@ -1,6 +1,12 @@
 /** What the command line of tracer asks for. */
 pub class Options(pub scene: str, pub width: int, pub height: int, pub samples: int, pub output: str,
                   pub exposure: float, pub list: bool, pub problem: str?)
+    /** Whether the noise is to be smoothed away. */
+    pub var denoise: bool = false
+    /** A Wavefront OBJ file to render in place of a scene. */
+    pub var model: str? = nil
+    /** A PNG file to wrap round the scene as its sky. */
+    pub var sky: str? = nil
 
     /** Part `index` of `1280x720`: 0 is the width, 1 the height. nil if the text is not two numbers above 0. */
     static fn part(text: str, index: int) → int?
@@ -17,6 +23,11 @@ pub class Options(pub scene: str, pub width: int, pub height: int, pub samples: 
         example Options.parse(["--size", "640"]).problem ≠ nil
         example Options.parse(["-o", "a.png"]).output == "a.png"
         example Options.parse(["--list"]).list
+        example Options.parse(["--denoise"]).denoise
+        example Options.parse(["--model", "cup.obj"]).model == "cup.obj"
+        example Options.parse(["--model", "cup.obj"]).output == "cup.png"
+        example Options.parse(["--model"]).problem ≠ nil
+        example Options.parse(["--sky", "dusk.png"]).sky == "dusk.png"
         example Options.parse(["--fast"]).problem ≠ nil
         example Options.parse(["a", "b"]).problem ≠ nil
         var scene = ""
@@ -27,10 +38,22 @@ pub class Options(pub scene: str, pub width: int, pub height: int, pub samples: 
         var exposure = 1.0
         var list = false
         var problem: str? = nil
+        var denoise = false
+        var model: str? = nil
+        var sky: str? = nil
         let rest = arguments.lazy()
         for a in rest
             match a
                 "--list": list = true
+                "--denoise": denoise = true
+                "--model":
+                    model = rest.next()
+                    if model == nil
+                        problem = "--model takes a Wavefront OBJ file"
+                "--sky":
+                    sky = rest.next()
+                    if sky == nil
+                        problem = "--sky takes a PNG file"
                 "--samples":
                     samples = rest.next() ?|> _.toInt() ?? 0
                     if samples < 1
@@ -54,7 +77,18 @@ pub class Options(pub scene: str, pub width: int, pub height: int, pub samples: 
                     else
                         scene = a
         if scene == ""
-            scene = "spheres"
+            scene = model ?|> stem(_) ?? "spheres"
         if output == ""
             output = "{scene}.png"
-        → Options(scene, width, height, samples, output, exposure, list, problem)
+        let options = Options(scene, width, height, samples, output, exposure, list, problem)
+        options.denoise = denoise
+        options.model = model
+        options.sky = sky
+        → options
+
+/** The name of a file without its folders and its ending. */
+fn stem(path: str) → str
+    example stem("models/cup.obj") == "cup"
+    example stem("cup") == "cup"
+    let name = path.split("/").last() ?? path
+    → name.split(".")[0]

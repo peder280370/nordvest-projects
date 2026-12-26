@@ -60,3 +60,8 @@ pub struct Color(pub r: float, pub g: float, pub b: float)
     pub fn *(k: float) → Color
         example Color(0.1, 0.2, 0.4) * 2.0 == Color(0.2, 0.4, 0.8)
         → Color(r * k, g * k, b * k)
+
+    /** The two lights together. */
+    pub fn +(o: Color) → Color
+        example Color(0.1, 0.2, 0.4) + Color(0.5, 0.5, 0.5) == Color(0.6, 0.7, 0.9)
+        → Color(r + o.r, g + o.g, b + o.b)

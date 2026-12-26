@@ -1,0 +1,64 @@
+import tracer.vec
+import tracer.shapes
+import tracer.mesh
+import std.test
+
+/** A square of two triangles and one of four corners, with one normal for all. */
+let SQUARES = r"""# two squares
+v 0 0 0
+v 1 0 0
+v 1 1 0
+v 0 1 0
+vn 0 0 1
+
+f 1 2 3
+f 1/1 3/2 4/3
+f -4//1 -3//1 -2//1 -1//1
+"""
+
+@test
+fn pointsAndFacesAreRead()
+    let mesh = Mesh.parseObj(SQUARES) ?? → fail("the text is not read")
+    // Two triangles, and a square as a fan of two.
+    assertEq(mesh.faces.length, 4)
+    assertEq(mesh.faces[0].c.at, Vec3(1.0, 1.0, 0.0))
+    assertEq(mesh.faces[1].b.at, Vec3(1.0, 1.0, 0.0))
+    assertEq(mesh.faces[3].c.at, Vec3(0.0, 1.0, 0.0))
+
+@test
+fn aFaceWithNormalsIsSmooth()
+    let mesh = Mesh.parseObj(SQUARES) ?? → fail("the text is not read")
+    assertTrue(¬mesh.faces[0].smooth)
+    assertTrue(mesh.faces[2].smooth)
+    assertEq(mesh.faces[2].a.normal, Vec3(0.0, 0.0, 1.0))
+    let kinds = [s is Smooth for s in mesh.shapes(Glass(1.5))]
+    assertEq(kinds, [false, false, true, true])
+
+@test
+fn aFaceMustNameItsPoints()
+    assertEq(Mesh.parseObj("v 0 0 0\nf 1 2 3\n").error(), "obj: line 2 names a point that is not there")
+    assertEq(Mesh.parseObj("v 0 zero 0\n").error(), "obj: line 1 is no point")
+    assertEq(Mesh.parseObj("# nothing\n").error(), "obj: no faces")
+
+@test
+fn aFittedMeshIsWhereItWasAskedToBe()
+    let mesh = Mesh.parseObj(SQUARES) ?? → fail("the text is not read")
+    let moved = mesh.fitted(Vec3(10.0, 10.0, 10.0), 4.0)
+    assertEq(moved.faces[0].a.at, Vec3(8.0, 8.0, 10.0))
+    assertEq(moved.faces[0].c.at, Vec3(12.0, 12.0, 10.0))
+
+@test
+fn aKnotIsAClosedTube()
+    let knot = Mesh.knot(2, 3, 30, 6)
+    assertEq(knot.faces.length, 30 * 6 * 2)
+    assertTrue(∀ f ∈ knot.faces: f.smooth)
+    // Closed: every corner is shared by six triangles.
+    let uses = [f.a.at.x for f in knot.faces] + [f.b.at.x for f in knot.faces] + [f.c.at.x for f in knot.faces]
+    assertEq(uses.distinct().length, 30 * 6)
+
+@test
+fn aStandingMeshTouchesTheFloor()
+    let mesh = Mesh.parseObj(SQUARES) ?? → fail("the text is not read")
+    let stood = mesh.fitted(Vec3(5.0, 5.0, 5.0), 2.0).standing(1.0, 0.0)
+    assertEq(stood.faces[0].a.at, Vec3(0.0, 0.0, 0.0))
+    assertEq(stood.faces[0].c.at, Vec3(2.0, 2.0, 0.0))

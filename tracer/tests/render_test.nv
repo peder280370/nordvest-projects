@@ -3,6 +3,8 @@ import tracer.shapes
 import tracer.camera
 import tracer.scene
 import tracer.render
+import tracer.picture
+import tracer.mesh
 import std.test
 
 fn camera() → Camera
@@ -65,3 +67,92 @@ fn moreExposureIsBrighter()
     scene.add(Sphere(Vec3(0.0, 0.0, 0.0), 1.0, Matte(Color.grey(0.5))))
     let film = Renderer(16, 16).render(scene, 8)
     assertTrue(mean(film.picture(2.0)) > mean(film.picture(1.0)))
+
+@test
+fn aTriangleIsSeenFromBothSides()
+    // A lamp of one triangle that fills the view, wound either way.
+    let black = Color.grey(0.0)
+    let corners = [Vec3(-50.0, -50.0, 0.0), Vec3(50.0, -50.0, 0.0), Vec3(0.0, 80.0, 0.0)]
+    for (a, c) in [(0, 2), (2, 0)]
+        let scene = Scene(camera(), black, black)
+        scene.add(Triangle(corners[a], corners[1], corners[c], Lamp(Color(1.0, 0.5, 0.25), 1.0)))
+        let middle = Renderer(8, 8).render(scene, 1).sum[4 * 8 + 4]
+        assertEq([middle[0], middle[1], middle[2]], [1.0, 0.5, 0.25])
+
+@test
+fn theTreeFindsTheShapeInFront()
+    // 400 balls in a wall, and one in front of its middle: the guide says how far off that one is.
+    let scene = Scene(camera())
+    for i in [0, 400[
+        scene.add(Sphere(Vec3(i % 20 - 9.5, i ÷ 20 - 9.5, -3.0), 0.4, Matte(Color.grey(0.5))))
+    scene.add(Sphere(Vec3(0.0, 0.0, 1.0), 0.5, Matte(Color(1.0, 0.0, 0.0))))
+    let film = Renderer(33, 33).render(scene, 1)
+    let middle = film.surface[16 * 33 + 16]
+    assertTrue((middle[3] - 3.5).abs() < 0.01)
+    assertTrue(middle[2] > 0.99)
+    assertEq(film.colour[16 * 33 + 16][0], 1.0)
+    // Around it the wall is seen, 8 away and more, and nothing is in between.
+    let far = [film.surface[i][3] for i in [0, 33 * 33[]
+    assertTrue(far.count(d → d > 7.5 ∧ d < 9.5) > 300)
+    assertTrue(∀ d ∈ far: d == 0.0 ∨ d < 4.0 ∨ d > 7.5)
+
+@test
+fn aSmallLampLightsTheFloorAsFarAsItShould()
+    // A lamp of radius r and light L, h above a matte floor of colour c, lights the point under it c L r^2 / h^2.
+    let black = Color.grey(0.0)
+    let down = Camera.build
+        from = Vec3(3.0, 4.0, 0.0)
+        at   = Vec3(0.0, 0.0, 0.0)
+        fov  = 2.0
+    let scene = Scene(down, black, black)
+    scene.add(Plane(Vec3(0.0, 0.0, 0.0), Vec3(0.0, 1.0, 0.0), Matte(Color.grey(0.5))))
+    scene.add(Sphere(Vec3(0.0, 2.0, 0.0), 0.1, Lamp(Color.grey(1.0), 100.0)))
+    let film = Renderer(16, 16).render(scene, 64)
+    let level = (∑ i ∈ [0, 256[: film.sum[i][0]) / (256.0 * 64.0)
+    assertTrue((level - 0.125).abs() < 0.006)
+
+@test
+fn aPictureColoursWhatItIsOn()
+    // A red picture on a box that fills the view, under a white sky: only red comes back.
+    let scene = Scene(camera(), Color.grey(1.0), Color.grey(1.0))
+    let red = Picture(1, 1, [Color(1.0, 0.0, 0.0)])
+    scene.add(Box(Vec3(-9.0, -9.0, -1.0), Vec3(9.0, 9.0, 0.0), Pictured(red, 1.0)))
+    let film = Renderer(8, 8).render(scene, 4)
+    let middle = film.sum[4 * 8 + 4]
+    assertTrue(middle[0] > 3.9 ∧ middle[1] == 0.0 ∧ middle[2] == 0.0)
+
+@test
+fn aPictureCanBeTheSky()
+    // The sky is one green point, three times as bright as the picture says.
+    let scene = Scene(camera())
+    scene.backdrop = Picture(1, 1, [Color(0.0, 0.5, 0.0)])
+    scene.backdropLight = 3.0
+    scene.add(Sphere(Vec3(0.0, 0.0, 50.0), 1.0, Matte(Color.grey(0.5))))
+    let corner = Renderer(8, 8).render(scene, 2).sum[0]
+    assertEq([corner[0], corner[1], corner[2]], [0.0, 3.0, 0.0])
+
+/** How much the points of a picture differ from the ones beside them, in all. */
+fn roughness(film: Film) → float
+    let light = film.sum
+    → ∑ i ∈ [1, light.length[: (light[i][0] - light[i - 1][0]).abs()
+
+@test
+fn denoisingSmoothsAndKeepsTheLight()
+    let black = Color.grey(0.0)
+    let scene = Scene(camera(), black, black)
+    scene.add(Plane(Vec3(0.0, -1.0, 0.0), Vec3(0.0, 1.0, 0.0), Matte(Color.grey(0.6))))
+    scene.add(Plane(Vec3(0.0, 0.0, -4.0), Vec3(0.0, 0.0, 1.0), Matte(Color.grey(0.6))))
+    scene.add(Sphere(Vec3(2.0, 3.0, 0.0), 0.5, Lamp(Color.grey(1.0), 20.0)))
+    let film = Renderer(48, 32).render(scene, 8)
+    let clean = film.denoised()
+    assertTrue(roughness(clean) < 0.5 * roughness(film))
+    let before = ∑ i ∈ [0, film.sum.length[: film.sum[i][0]
+    let after = ∑ i ∈ [0, clean.sum.length[: clean.sum[i][0]
+    assertTrue((after - before).abs() < 0.15 * before)
+
+@test
+fn denoisingLeavesAFlatSkyAlone()
+    let scene = Scene(camera(), Color.grey(0.25), Color.grey(0.25))
+    scene.add(Sphere(Vec3(0.0, 0.0, 50.0), 1.0, Matte(Color.grey(0.5))))
+    let film = Renderer(16, 8).render(scene, 4)
+    assertEq(film.denoised().picture().toArray(), film.picture().toArray())

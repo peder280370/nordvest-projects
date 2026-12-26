@@ -3,39 +3,89 @@
  *
  *     let scene = Scene(camera)
  *     scene.add(Sphere(Vec3(0.0, 1.0, 0.0), 1.0, Glass(1.5)))
- *     scene.add(Plane(Vec3(0.0, 0.0, 0.0), Vec3(0.0, 1.0, 0.0), Matte(Color.grey(0.5))))
- *     let packed = scene.pack(16.0 / 9.0)        // as the kernel reads it
+ *     scene.addAll(mesh.shapes(Metal(Color.grey(0.8), 0.1)))
+ *     scene.backdrop = picture                   // a picture for the sky
+ *     let world = scene.pack(16.0 / 9.0)         // as the kernel reads it
  */
 
 import tracer.vec
 import tracer.shapes
 import tracer.camera
+import tracer.picture
+import tracer.tree
 import tracer.trace
 
 /** A scene as the kernel reads it: see `trace` for what the rows hold. */
-pub class Packed(pub shapes: Buffer<f32x4>, pub materials: Buffer<f32x4>, pub view: Buffer<f32x4>)
+pub class World(pub shapes: Buffer<f32x4>, pub materials: Buffer<f32x4>, pub tree: Buffer<f32x4>, pub lamps: Buffer<i32>,
+                pub texels: Buffer<f32x4>, pub view: Buffer<f32x4>)
 
-/** Writes the two rows of shape `i`: its kind and its numbers. */
-fn putShape(rows: Buffer<f32x4>, i: int, shape: Shape)
+fn point(v: Vec3, w: float) → f64x4
+    → f64x4(v.x, v.y, v.z, w)
+
+fn tone(c: Color, w: float) → f64x4
+    → f64x4(c.r, c.g, c.b, w)
+
+/** Writes the rows of shape `i` of `count`: its kind and its numbers. */
+fn putShape(rows: Buffer<f32x4>, i: int, count: int, shape: Shape)
     match shape
         Sphere(c, radius, _):
-            rows[2 * i] = point(c, SPHERE)
-            rows[2 * i + 1] = f64x4(0.0, 0.0, 0.0, radius)
+            rows[3 * i] = point(c, SPHERE)
+            rows[3 * i + 1] = f64x4(0.0, 0.0, 0.0, radius)
         Plane(p, normal, _):
-            rows[2 * i] = point(p, PLANE)
-            rows[2 * i + 1] = point(normal.unit(), 0.0)
+            rows[3 * i] = point(p, PLANE)
+            rows[3 * i + 1] = point(normal.unit(), 0.0)
         Box(low, high, _):
-            rows[2 * i] = point(low, BOX)
-            rows[2 * i + 1] = point(high, 0.0)
+            rows[3 * i] = point(low, BOX)
+            rows[3 * i + 1] = point(high, 0.0)
+        Triangle(a, b, c, _):
+            rows[3 * i] = point(a, TRIANGLE)
+            rows[3 * i + 1] = point(b, 0.0)
+            rows[3 * i + 2] = point(c, 0.0)
+        Smooth(a, b, c, na, nb, nc, _):
+            rows[3 * i] = point(a, SMOOTH)
+            rows[3 * i + 1] = point(b, 0.0)
+            rows[3 * i + 2] = point(c, 0.0)
+            rows[3 * (count + i)] = point(na.unit(), 0.0)
+            rows[3 * (count + i) + 1] = point(nb.unit(), 0.0)
+            rows[3 * (count + i) + 2] = point(nc.unit(), 0.0)
 
-fn materialOf(shape: Shape) → Material
+/** The box that holds a shape. A plane has no end: it is given none, and is never asked. */
+fn boundsOf(shape: Shape) → Bounds
     match shape
-        Sphere(_, _, m): → m
-        Plane(_, _, m):  → m
-        Box(_, _, m):    → m
+        Sphere(c, r, _):      → Bounds(c - Vec3(r, r, r), c + Vec3(r, r, r))
+        Box(low, high, _):    → Bounds(low, high)
+        Triangle(a, b, c, _): → Bounds.of(a, b, c)
+        Smooth(a, b, c, _, _, _, _): → Bounds.of(a, b, c)
+        Plane(p, _, _):       → Bounds(p, p)
+
+fn isPlane(shape: Shape) → bool
+    match shape
+        Plane(_, _, _): → true
+        _:              → false
+
+fn isLamp(shape: Shape) → bool
+    match materialOf(shape)
+        Lamp(_, _): → true
+        _:          → false
+
+/** The points of pictures, one picture after another, as the kernel's `texels`. */
+class Texels
+    var points: [Color] = []
+
+    /** Adds a picture, and says where it starts. */
+    fn place(picture: Picture) → int
+        let first = points.length
+        points.pushAll(picture.points)
+        → first
+
+    fn buffer() → Buffer<f32x4>
+        let out = Buffer<f32x4>(max(1, points.length))
+        for (i, c) in points.enumerate()
+            out[i] = tone(c, 0.0)
+        → out
 
 /** Writes the two rows of the material of shape `i`. */
-fn putMaterial(rows: Buffer<f32x4>, i: int, material: Material)
+fn putMaterial(rows: Buffer<f32x4>, i: int, material: Material, texels: Texels)
     match material
         Matte(c):
             rows[2 * i] = tone(c, MATTE)
@@ -48,14 +98,14 @@ fn putMaterial(rows: Buffer<f32x4>, i: int, material: Material)
         Glass(index):
             rows[2 * i] = tone(Color.grey(1.0), GLASS)
             rows[2 * i + 1] = f64x4(0.0, 0.0, 0.0, index)
+        Frosted(index, roughness):
+            rows[2 * i] = tone(Color.grey(1.0), GLASS)
+            rows[2 * i + 1] = f64x4(roughness, 0.0, 0.0, index)
         Lamp(c, power):
             rows[2 * i] = tone(c * power, LAMP)
-
-fn point(v: Vec3, w: float) → f64x4
-    → f64x4(v.x, v.y, v.z, w)
-
-fn tone(c: Color, w: float) → f64x4
-    → f64x4(c.r, c.g, c.b, w)
+        Pictured(picture, tile):
+            rows[2 * i] = f64x4(texels.place(picture) * 1.0, picture.width * 1.0, picture.height * 1.0, PICTURE)
+            rows[2 * i + 1] = f64x4(tile, 0.0, 0.0, 0.0)
 
 /**
  * Shapes seen through `camera` under a sky that is `horizon` at eye level and
@@ -63,27 +113,67 @@ fn tone(c: Color, w: float) → f64x4
  */
 pub class Scene(pub camera: Camera, pub horizon: Color = Color(1.0, 1.0, 1.0), pub zenith: Color = Color(0.5, 0.7, 1.0))
     var held: [Shape] = []
+    /** A picture for the sky, wrapped round the scene, in place of the two colours. */
+    pub var backdrop: Picture? = nil
+    /** How bright the backdrop is: a picture from a file holds no light brighter than white. */
+    pub var backdropLight: float = 1.0
 
     /** Puts a shape into the scene. */
     pub fn add(shape: Shape)
         held.push(shape)
 
+    /** Puts several shapes into the scene. */
+    pub fn addAll(shapes: [Shape])
+        held.pushAll(shapes)
+
     /** The shapes, in the order they were added. */
     pub fn shapes → [Shape]
         → held
 
-    /** The scene as Buffers, for a picture `aspect` times as wide as it is high. */
-    pub fn pack(aspect: float) → Packed
-        requires aspect > 0.0
-        requires held.length > 0
-        let shapeRows = Buffer<f32x4>(2 * held.length)
-        let materialRows = Buffer<f32x4>(2 * held.length)
-        for (i, shape) in held.enumerate()
-            putShape(shapeRows, i, shape)
-            putMaterial(materialRows, i, materialOf(shape))
-        let view = Buffer<f32x4>(8)
+    /** The shapes in the order the kernel has them: the planes, then the rest leaf after leaf of `tree`. */
+    fn ordered(tree: Tree, planes: [Shape], solids: [Shape]) → [Shape]
+        → planes + [solids[i] for i in tree.order]
+
+    /** The nodes of the tree as rows. A leaf's shapes come after the planes. */
+    fn treeRows(tree: Tree, planes: int) → Buffer<f32x4>
+        let rows = Buffer<f32x4>(max(1, 2 * tree.lows.length))
+        for n in [0, tree.lows.length[
+            let leaf = tree.leaves[n]
+            rows[2 * n] = point(tree.lows[n], tree.skips[n] * 1.0)
+            rows[2 * n + 1] = point(tree.highs[n], if leaf == 0 then 0.0 else (leaf + 8 * planes) * 1.0)
+        → rows
+
+    /** The shapes that give light and have a size, by their place in `all`; -1 alone if there are none. */
+    fn lampRows(all: [Shape]) → Buffer<i32>
+        let found = [i for (i, s) in all.enumerate() if isLamp(s) ∧ ¬isPlane(s)]
+        → Buffer.from(if found.length == 0 then [-1] else found)
+
+    /** The camera and the sky as the rows of `view`. */
+    fn viewRows(aspect: float, planes: int, texels: Texels) → Buffer<f32x4>
+        let view = Buffer<f32x4>(10)
         for (i, row) in camera.rows(aspect).enumerate()
             view[i] = point(row, 0.0)
         view[6] = tone(horizon, 0.0)
         view[7] = tone(zenith, 0.0)
-        → Packed(shapeRows, materialRows, view)
+        view[8] = f64x4(planes * 1.0, 0.0, 0.0, 0.0)
+        if let picture = backdrop
+            view[8] = f64x4(planes * 1.0, texels.place(picture) * 1.0, picture.width * 1.0, picture.height * 1.0)
+        view[9] = f64x4(backdropLight, 0.0, 0.0, 0.0)
+        → view
+
+    /** The scene as Buffers, for a picture `aspect` times as wide as it is high. */
+    pub fn pack(aspect: float) → World
+        requires aspect > 0.0
+        requires held.length > 0
+        let planes = held.filter(s → isPlane(s))
+        let solids = held.filter(s → ¬isPlane(s))
+        let tree = Tree.over([boundsOf(s) for s in solids])
+        let all = ordered(tree, planes, solids)
+        let texels = Texels()
+        let shapeRows = Buffer<f32x4>(6 * all.length)
+        let materialRows = Buffer<f32x4>(2 * all.length)
+        for (i, shape) in all.enumerate()
+            putShape(shapeRows, i, all.length, shape)
+            putMaterial(materialRows, i, materialOf(shape), texels)
+        let view = viewRows(aspect, planes.length, texels)
+        → World(shapeRows, materialRows, treeRows(tree, planes.length), lampRows(all), texels.buffer(), view)

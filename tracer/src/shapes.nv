@@ -1,11 +1,15 @@
 /**
  * What a scene holds: shapes, and the materials they are made of.
  *
- *     a material   Matte(Color(0.8, 0.3, 0.3)), Checker(a, b), Metal(color, 0.1), Glass(1.5), Lamp(color, 8.0)
- *     a shape      Sphere(center, radius, material), Plane(point, normal, material), Box(low, high, material)
+ *     a material   Matte(Color(0.8, 0.3, 0.3)), Checker(a, b), Metal(color, 0.1), Glass(1.5),
+ *                  Frosted(1.5, 0.2), Lamp(color, 8.0), Pictured(picture, 1.0)
+ *     a shape      Sphere(center, radius, material), Plane(point, normal, material),
+ *                  Box(low, high, material), Triangle(a, b, c, material),
+ *                  Smooth(a, b, c, na, nb, nc, material)
  */
 
 import tracer.vec
+import tracer.picture
 
 /** What a surface does with the light that reaches it. */
 pub sealed class Material
@@ -17,8 +21,15 @@ pub sealed class Material
     Metal(color: Color, fuzz: float)
     /** Clear, bending light by the refractive `index`: 1.5 is glass, 1.33 water, 2.4 diamond. */
     Glass(index: float)
+    /** Glass with a rough surface, which blurs what is seen through it: `roughness` 0 is clear, 0.3 is etched. */
+    Frosted(index: float, roughness: float)
     /** Gives light of `color`, `power` times as bright as a white surface in full light. */
     Lamp(color: Color, power: float)
+    /**
+     * Matte, with a picture for its colour: wrapped round a sphere, whole on
+     * each upright side of a box, and on anything else in tiles `tile` wide.
+     */
+    Pictured(picture: Picture, tile: float)
 
 /** A solid in the scene. */
 pub sealed class Shape
@@ -27,3 +38,20 @@ pub sealed class Shape
     Plane(point: Vec3, normal: Vec3, material: Material)
     /** A box with its sides along the axes, between the corners `low` and `high`. */
     Box(low: Vec3, high: Vec3, material: Material)
+    /** A flat piece with three corners, seen from both sides. */
+    Triangle(a: Vec3, b: Vec3, c: Vec3, material: Material)
+    /**
+     * A triangle that is one piece of a round surface: `na`, `nb` and `nc` are
+     * the directions that surface faces at the corners, and between them the
+     * piece is lit as if it curved.
+     */
+    Smooth(a: Vec3, b: Vec3, c: Vec3, na: Vec3, nb: Vec3, nc: Vec3, material: Material)
+
+/** What the shape is made of. */
+pub fn materialOf(shape: Shape) → Material
+    match shape
+        Sphere(_, _, m):      → m
+        Plane(_, _, m):       → m
+        Box(_, _, m):         → m
+        Triangle(_, _, _, m): → m
+        Smooth(_, _, _, _, _, _, m): → m

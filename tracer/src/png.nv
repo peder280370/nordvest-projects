@@ -3,6 +3,7 @@
  * green and blue.
  *
  *     let bytes = Png.encode(width, height, pixels)      // pixels: 0xRRGGBB, row after row
+ *     let picture = Png.decode(bytes)?                   // .width, .height, .pixels
  *
  * Each row is written under the filter that leaves the least, and the rows
  * are compressed with `flate`.
@@ -126,3 +127,72 @@ pub class Png
         out.appendBytes(chunk("IDAT", Zlib.compress(rows(width, height, pixels.toArray()))))
         out.appendBytes(chunk("IEND", Bytes()))
         → out
+
+    /**
+     * The picture in a PNG file: see `decodePng` for the kinds that are read.
+     *
+     * Err: the bytes are no PNG file, or one of the kinds that are not read.
+     */
+    pub static fn decode(file: Bytes) → Result<Decoded>
+        → decodePng(file)
+
+// ── reading ───────────────────────────────────────────────────────────────
+
+/** A picture as a PNG file holds it: its points are 0xRRGGBB, row after row from the top. */
+pub class Decoded(pub width: int, pub height: int, pub pixels: [int])
+
+/** The rows of a file, each still under its filter, back as the bytes of the picture. `step` is the bytes of a point. */
+fn unfiltered(data: [int], width: int, height: int, step: int) → [int]
+    let stride = width * step
+    var out = [0 for i in [0, stride * height[]
+    for y in [0, height[
+        let kind = data[y * (stride + 1)]
+        for i in [0, stride[
+            let at = y * stride + i
+            let a = if i ≥ step then out[at - step] else 0
+            let b = if y > 0 then out[at - stride] else 0
+            let c = if i ≥ step ∧ y > 0 then out[at - stride - step] else 0
+            out[at] = (data[y * (stride + 1) + 1 + i] + guessOf(kind, a, b, c)) & 255
+    → out
+
+/** What each of PNG's five filters expects a byte to be. */
+fn guessOf(kind: int, a: int, b: int, c: int) → int
+    → match kind
+        0: 0
+        1: a
+        2: b
+        3: (a + b) ÷ 2
+        _: paeth(a, b, c)
+
+/** The data of every chunk named `kind`, one after the other. */
+fn chunksOf(file: Bytes, kind: str) → Bytes
+    let wanted = kind.bytes()
+    let out = Bytes()
+    var at = 8
+    while at + 12 ≤ file.length
+        let length = file.u32(at)
+        if file.slice(at + 4, at + 8).toArray() == wanted
+            out.appendBytes(file.slice(at + 8, at + 8 + length))
+        at += 12 + length
+    → out
+
+/**
+ * Reads a PNG file of eight bits a colour, with or without transparency,
+ * which is left out. Not read: palettes, grey pictures, sixteen bits, interlacing.
+ *
+ * Err: the bytes are no PNG file, or one of the kinds that are not read.
+ */
+pub fn decodePng(file: Bytes) → Result<Decoded>
+    if file.length < 33 ∨ file.slice(0, 8).toArray() ≠ [137, 80, 78, 71, 13, 10, 26, 10]
+        → Err("png: not a PNG file")
+    let width = file.u32(16)
+    let height = file.u32(20)
+    let kind = file[25]
+    if file[24] ≠ 8 ∨ (kind ≠ 2 ∧ kind ≠ 6) ∨ file[28] ≠ 0
+        → Err("png: only pictures of eight bits a colour, not interlaced, are read")
+    let step = if kind == 2 then 3 else 4
+    let packed = Zlib.decompress(chunksOf(file, "IDAT"))?
+    if packed.length ≠ height * (width * step + 1)
+        → Err("png: the data is {packed.length} bytes, not what {width} by {height} takes")
+    let bytes = unfiltered(packed.toArray(), width, height, step)
+    → Ok(Decoded(width, height, [bytes[i * step] * 65536 + bytes[i * step + 1] * 256 + bytes[i * step + 2] for i in [0, width * height[]))

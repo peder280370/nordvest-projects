@@ -5,6 +5,9 @@
  *     tracer box --samples 1024           another scene, with more paths: less noise
  *     tracer jewels --size 1920x1080 -o wall.png
  *     tracer --exposure 1.5               brighter
+ *     tracer gallery --denoise            the noise smoothed away
+ *     tracer --model teapot.obj           a Wavefront OBJ file, on a floor under a lamp
+ *     tracer knot --sky evening.png       a picture wrapped round the scene as its sky
  *     tracer --list                       the scenes there are
  */
 
@@ -12,6 +15,9 @@ import tracer.options
 import tracer.scenes
 import tracer.render
 import tracer.png
+import tracer.scene
+import tracer.mesh
+import tracer.picture
 import std.process
 import std.time
 import std.fs
@@ -20,8 +26,21 @@ import std.fs
 fn fail(message: str, status: int)
     eprintln("tracer: {message}")
     if status == 2
-        eprintln("usage: tracer [scene] [--size WxH] [--samples n] [--exposure x] [-o file.png] [--list]")
+        eprintln("usage: tracer [scene] [--size WxH] [--samples n] [--exposure x] [--denoise] [--model file.obj] [--sky file.png] [-o file.png] [--list]")
     exit(status)
+
+/** One of the scenes by name, or the model in the file that the options name. */
+fn chosen(options: Options) → Result<Scene>
+    if let path = options.model
+        → Ok(modelScene(Mesh.readObj(path)?))
+    → sceneNamed(options.scene) ?|> Ok(_) ?? Err("there is no scene {options.scene}: try --list")
+
+/** The scene the options ask for, under the sky they name. */
+fn sceneOf(options: Options) → Result<Scene>
+    let scene = chosen(options)?
+    if let path = options.sky
+        scene.backdrop = Picture.read(path)?
+    → Ok(scene)
 
 fn main()
     let options = Options.parse(args())
@@ -30,10 +49,12 @@ fn main()
     if options.list
         println(sceneNames().join("\n"))
         return
-    let scene = sceneNamed(options.scene) ?? → fail("there is no scene {options.scene}: try --list", 1)
+    let asked = sceneOf(options)
+    let scene = asked.value() ?? → fail("{asked.error() ?? ""}", 1)
     let started = monotonicNs()
     let renderer = Renderer(options.width, options.height)
-    let film = renderer.render(scene, options.samples, done → eprint("\r{done} of {options.samples} paths a point"))
+    let traced = renderer.render(scene, options.samples, done → eprint("\r{done} of {options.samples} paths a point"))
+    let film = if options.denoise then traced.denoised() else traced
     let seconds = (monotonicNs() - started) / 1.0e9
     eprintln("")
     let paths = options.width * options.height * options.samples

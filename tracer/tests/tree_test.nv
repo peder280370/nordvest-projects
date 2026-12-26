@@ -1,0 +1,56 @@
+import tracer.vec
+import tracer.tree
+import std.test
+
+/** Boxes one unit wide in a row along x, `n` of them, two units apart. */
+fn row(n: int) → [Bounds]
+    → [Bounds(Vec3(2.0 * i, 0.0, 0.0), Vec3(2.0 * i + 1.0, 1.0, 1.0)) for i in [0, n[]
+
+fn inside(inner: Bounds, low: Vec3, high: Vec3) → bool
+    → low.x ≤ inner.low.x ∧ low.y ≤ inner.low.y ∧ low.z ≤ inner.low.z ∧ inner.high.x ≤ high.x ∧ inner.high.y ≤ high.y ∧ inner.high.z ≤ high.z
+
+@test
+fn noShapesNoTree()
+    let tree = Tree.over([])
+    assertEq(tree.lows.length, 0)
+    assertEq(tree.order.length, 0)
+
+@test
+fn aFewShapesAreOneLeaf()
+    let tree = Tree.over(row(3))
+    assertEq(tree.leaves, [8 * 0 + 3])
+    assertEq(tree.skips, [1])
+    assertEq(tree.lows[0], Vec3(0.0, 0.0, 0.0))
+    assertEq(tree.highs[0], Vec3(5.0, 1.0, 1.0))
+
+@test
+fn everyShapeIsInOneLeaf()
+    let tree = Tree.over(row(100))
+    assertEq(tree.order.sorted(), [i for i in [0, 100[])
+    let counts = [leaf % 8 for leaf in tree.leaves if leaf ≠ 0]
+    assertEq(counts.sum(), 100)
+    assertTrue(∀ c ∈ counts: c ≥ 1 ∧ c ≤ 4)
+
+@test
+fn aLeafsBoxHoldsItsShapes()
+    let boxes = row(37)
+    let tree = Tree.over(boxes)
+    for (n, leaf) in tree.leaves.enumerate() if leaf ≠ 0
+        let held = tree.order[leaf ÷ 8, leaf ÷ 8 + leaf % 8 - 1]
+        assertTrue(∀ i ∈ held: inside(boxes[i], tree.lows[n], tree.highs[n]))
+
+@test
+fn aMissGoesPastEverythingBelow()
+    let tree = Tree.over(row(64))
+    let nodes = tree.lows.length
+    // The root is passed to the end, a leaf to the node after it, and nothing goes back.
+    assertEq(tree.skips[0], nodes)
+    assertTrue(∀ n ∈ [0, nodes[: tree.skips[n] > n ∧ tree.skips[n] ≤ nodes)
+    assertTrue(∀ n ∈ [0, nodes[: tree.leaves[n] == 0 ∨ tree.skips[n] == n + 1)
+
+@test
+fn theShapesAreHalvedAlongTheirRow()
+    // 8 in a row along x: the first child of the root holds the four on the left.
+    let tree = Tree.over(row(8))
+    assertEq(tree.order, [0, 1, 2, 3, 4, 5, 6, 7])
+    assertEq(tree.highs[1], Vec3(7.0, 1.0, 1.0))

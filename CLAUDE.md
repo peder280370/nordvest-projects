@@ -73,11 +73,16 @@ What is in each:
   (where a point lands on the page), `text` (the text a content stream shows), `pdf` (the
   class `Pdf` that a user of the library calls).
 - **pdftext**: `options` (the command line) and `main`.
-- **tracer**: `vec`, `shapes`, `camera` and `scene` describe a scene with classes; `Scene.pack`
-  lays it out in `Buffer<f32x4>`s; `trace` is the kernel (`radiance`), which computes with
-  numbers and `f64x4` only since it runs inside the `gpu` expression of `render`; `png` writes
-  the picture; `scenes` holds the scenes by name; `options` and `main` are the command line.
-  Run its tests with `NV_GPU=off` too. `pictures/` holds the README's renders.
+- **tracer**: `vec`, `shapes`, `camera`, `picture`, `mesh` and `scene` describe a scene with
+  classes; `tree` sorts the shapes into boxes within boxes; `Scene.pack` lays it all out in
+  Buffers (`World`), the planes first and the rest leaf after leaf of the tree; `trace` is the
+  kernel (`radiance`, and `surfaceAt`, `colourAt`, `calmed`, `smoothed` for the denoiser), which
+  computes with numbers, `f64x4` and structs of numbers only since it runs inside the `gpu`
+  expressions of `render`; `png` writes and reads the picture; `scenes` holds the scenes by
+  name; `options` and `main` are the command line. The layout of the rows is in the comment
+  at the top of `trace.nv`: change it there, in `scene.nv` and in `scene_test.nv` together.
+  Run its tests with `NV_GPU=off` too. `pictures/` holds the README's renders, and the scene
+  `gallery` hangs three of them on its wall, so render it after the others.
 
 ## Conventions
 

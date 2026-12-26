@@ -1,0 +1,88 @@
+/**
+ * A tree of boxes over shapes, so that a ray is tried against the few shapes
+ * near it and not against all.
+ *
+ *     let tree = Tree.over(boxes)       // boxes[i] holds shape i
+ *     tree.order                        // the shapes, leaf after leaf
+ *     tree.lows, tree.highs, tree.skips, tree.leaves      // the nodes, as the kernel walks them
+ *
+ * A node's box holds everything below it. The shapes of a node are sorted
+ * along the direction in which they are spread widest and halved, until four
+ * or fewer are left: a leaf. The nodes lie in the order a walk from the root
+ * visits them, so a node's first child is the node after it, and `skips` says
+ * where to go on when a ray misses a node: past everything below it.
+ */
+
+import tracer.vec
+
+/** The most shapes in a leaf. */
+let LEAF = 4
+
+/** A box with its sides along the axes. */
+pub struct Bounds(pub low: Vec3, pub high: Vec3)
+
+    /** The box round three points. */
+    pub static fn of(a: Vec3, b: Vec3, c: Vec3) → Bounds
+        → Bounds(Vec3(min(a.x, min(b.x, c.x)), min(a.y, min(b.y, c.y)), min(a.z, min(b.z, c.z))),
+                 Vec3(max(a.x, max(b.x, c.x)), max(a.y, max(b.y, c.y)), max(a.z, max(b.z, c.z))))
+
+    /** The box round this one and `o`. */
+    pub fn with(o: Bounds) → Bounds
+        → Bounds(Vec3(min(low.x, o.low.x), min(low.y, o.low.y), min(low.z, o.low.z)),
+                 Vec3(max(high.x, o.high.x), max(high.y, o.high.y), max(high.z, o.high.z)))
+
+    /** The point halfway between the corners. */
+    pub fn middle → Vec3
+        → (low + high) * 0.5
+
+/** The x, y or z of a point, for `axis` 0, 1 or 2. */
+fn part(v: Vec3, axis: int) → float
+    → if axis == 0 then v.x else if axis == 1 then v.y else v.z
+
+/** The tree, as lists with one entry for each node. */
+pub class Tree(boxes: [Bounds])
+    pub var lows: [Vec3] = []
+    pub var highs: [Vec3] = []
+    /** The node a ray goes on to when it misses this one, or is done with it. */
+    pub var skips: [int] = []
+    /** For a leaf, `8 * first + count`: its shapes are `count` entries of `order` from `first` on. 0 for a node with children. */
+    pub var leaves: [int] = []
+    /** Every shape once, the shapes of each leaf together. */
+    pub var order: [int] = []
+
+    /** The tree over the shapes that the boxes hold. */
+    pub static fn over(boxes: [Bounds]) → Tree
+        let tree = Tree(boxes)
+        if boxes.length > 0
+            tree.grow([i for i in [0, boxes.length[])
+        → tree
+
+    /** The axis along which the middles of the shapes are spread widest. */
+    fn widest(items: [int]) → int
+        let middles = [boxes[i].middle for i in items]
+        let spread = Bounds(middles[0], middles[0])
+        let all = middles.reduce(spread, (b, m) → b.with(Bounds(m, m)))
+        let size = all.high - all.low
+        if size.x ≥ size.y ∧ size.x ≥ size.z
+            → 0
+        → if size.y ≥ size.z then 1 else 2
+
+    /** Adds the node for these shapes, and everything below it. */
+    fn grow(items: [int])
+        requires items.length > 0
+        let node = lows.length
+        let all = [boxes[i] for i in items].reduce(boxes[items[0]], (a, b) → a.with(b))
+        lows.push(all.low)
+        highs.push(all.high)
+        skips.push(0)
+        leaves.push(0)
+        if items.length ≤ LEAF
+            leaves[node] = 8 * order.length + items.length
+            order.pushAll(items)
+        else
+            let axis = widest(items)
+            let sorted = items.sortedBy(i → part(boxes[i].middle, axis))
+            let half = sorted.length ÷ 2
+            grow(sorted[0, half - 1])
+            grow(sorted[half, sorted.length - 1])
+        skips[node] = lows.length

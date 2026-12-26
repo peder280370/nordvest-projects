@@ -34,6 +34,26 @@ fn theDataInflatesToTheRows()
     assertEq(data.toArray(), [0, 255, 0, 0, 0, 0, 255])
 
 @test
+fn whatIsWrittenIsReadBack()
+    // Rows that the filters treat differently: flat, a ramp, and noise.
+    let width = 40
+    let height = 30
+    let pixels = Buffer<i32>(width * height)
+    for i in [0, width * height[
+        pixels[i] = if i < 400 then 0x336699 else if i < 800 then i * 65793 % 16777216 else i * 2654435761 % 16777216
+    let image = Png.decode(Png.encode(width, height, pixels)) ?? → fail("the file is not read")
+    assertEq([image.width, image.height], [width, height])
+    assertEq(image.pixels, pixels.toArray())
+
+@test
+fn otherFilesAreRefused()
+    assertEq(Png.decode(Bytes.of([1, 2, 3])).error(), "png: not a PNG file")
+    let file = twoPoints()
+    // Sixteen bits a colour is a kind that is not read.
+    file[24] = 16
+    assertEq(Png.decode(file).error(), "png: only pictures of eight bits a colour, not interlaced, are read")
+
+@test
 fn checksumsOfKnownTexts()
     assertEq(crc32Of("123456789".bytes()), 0xCBF43926)
     assertEq(crc32Of("IEND".bytes()), 0xAE426082)

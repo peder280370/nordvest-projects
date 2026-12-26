@@ -1,0 +1,42 @@
+/**
+ * A picture as points of light: what a material shows, or the sky.
+ *
+ *     Picture.read("wall.png")?        from a PNG file
+ *     picture.width, picture.height
+ *     picture.at(x, y)                 → Color
+ */
+
+import tracer.vec
+import tracer.png
+import std.bytes
+import std.fs
+
+/** How much light a screen gives for a value in [0, 255]: the gamma of sRGB undone. */
+fn lightOf(level: int) → float
+    example lightOf(0) == 0.0
+    example lightOf(255) == 1.0
+    → (level / 255.0)^2.2
+
+/** A picture `width` by `height`. `points` holds the light of each point, row after row from the top. */
+pub class Picture(pub width: int, pub height: int, pub points: [Color])
+    requires width > 0 ∧ height > 0
+    requires points.length == width * height
+
+    /** The point `x` from the left and `y` from the top. */
+    pub fn at(x: int, y: int) → Color
+        requires 0 ≤ x ∧ x < width ∧ 0 ≤ y ∧ y < height
+        → points[y * width + x]
+
+    /** The picture that the points 0xRRGGBB of a screen show. */
+    pub static fn ofScreen(width: int, height: int, pixels: [int]) → Picture
+        → Picture(width, height, [Color(lightOf((p >> 16) & 255), lightOf((p >> 8) & 255), lightOf(p & 255)) for p in pixels])
+
+    /**
+     * The picture in a PNG file.
+     *
+     * Err: the file cannot be read, or is no PNG that `Png.decode` reads.
+     */
+    pub static fn read(path: str) → Result<Picture>
+        let bytes = readBytes(path) ?? → Err("cannot read {path}")
+        let image = Png.decode(bytes)?
+        → Ok(Picture.ofScreen(image.width, image.height, image.pixels))
