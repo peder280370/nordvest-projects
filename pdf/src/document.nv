@@ -41,8 +41,7 @@ class Scan(data: [int])
     /** `12 0 obj … endobj`, with the `obj` at index `at`. A dictionary followed by `stream` is a stream. */
     fn object(at: int) → int
         let number = numberBefore(data, at)
-        let p = PdfParser(data)
-        p.position = at + 3
+        let p = PdfParser.at(data, at + 3)
         let value = p.next() ?? PdfNull
         let after = p.position
         if wordOf(p.next() ?? PdfNull) ≠ "stream"
@@ -58,15 +57,13 @@ class Scan(data: [int])
 
     /** `trailer << … >>`, with the word at index `at`. */
     fn trailerAt(at: int) → int
-        let p = PdfParser(data)
-        p.position = at + TRAILER.length
+        let p = PdfParser.at(data, at + TRAILER.length)
         adopt(entriesOf(p.next() ?? PdfNull))
         → max(at + TRAILER.length, p.position)
 
     /** A later trailer is a later state of the file, so its entries win. */
     fn adopt(entries: [str: PdfObject])
-        for (key, value) in entries
-            trailer[key] = value
+        trailer.setAll(entries)
 
 /** The index after the line break (CR LF, or LF) at `at`, or `at` if none stands there. */
 fn afterLineBreak(data: [int], at: int) → int
@@ -93,9 +90,8 @@ pub class Document(objects: [int: PdfObject], trailer: [str: PdfObject], pub ver
      * Err: the bytes do not start as a PDF does, the file is encrypted, or it holds no objects.
      */
     pub static fn read(data: [int]) → Result<Document>
-        let header = find(data, PDF_MARK, 0)
-        if header < 0 ∨ header > 1024
-            → Err("pdf: not a PDF file: there is no %PDF- at its start")
+        // The mark may come after some other bytes, but within the first 1024.
+        let header = find(data.take(1024 + PDF_MARK.length), PDF_MARK, 0) ?? → Err("pdf: not a PDF file: there is no %PDF- at its start")
         let scan = Scan(data)
         scan.run(header)
         if scan.objects.length == 0
@@ -135,8 +131,7 @@ pub class Document(objects: [int: PdfObject], trailer: [str: PdfObject], pub ver
         if entriesOf(root).length > 0
             → root
         // No usable trailer: any object that says it is the catalog.
-        let catalogs = [o for (n, o) in objects if typeOf(o) == "Catalog"]
-        → if catalogs.length > 0 then catalogs[0] else PdfNull
+        → objects.values().find(o → typeOf(o) == "Catalog") ?? PdfNull
 
     /** The document information dictionary (title, author, …). `PdfNull` if there is none. */
     pub fn info() → PdfObject
@@ -160,19 +155,15 @@ pub class Document(objects: [int: PdfObject], trailer: [str: PdfObject], pub ver
                 collect(resolve(kid), resources, depth + 1, out)
             return
         // A page: a copy of its entries, with the resources it inherits written in.
-        var page: [str: PdfObject] = [:]
-        for (key, value) in entries
-            page[key] = value
+        let page = entries.copy()
         page["Resources"] = resources
         out.push(PdfDict(page))
 
     /** Objects kept inside compressed object streams (PDF 1.5) are taken out and numbered like the rest. */
     fn unpackObjectStreams()
-        let streams = [o for (n, o) in objects if typeOf(o) == "ObjStm"]
-        for stream in streams
-            for (number, inner) in objectsIn(stream)
-                if number ∉ objects
-                    objects[number] = inner
+        let streams = objects.values().filter(o → typeOf(o) == "ObjStm")
+        for (number, inner) in streams.flatMap(s → objectsIn(s)) if number ∉ objects
+            objects[number] = inner
 
     /**
      * The objects that one object stream holds, each with its number. In front of the stream
@@ -185,14 +176,12 @@ pub class Document(objects: [int: PdfObject], trailer: [str: PdfObject], pub ver
         let head = PdfParser(bytes)
         var found: [(int, PdfObject)] = []
         for k in [0, count[
-            let number = intOf(head.next() ?? PdfNull) ?? -1
-            let offset = intOf(head.next() ?? PdfNull) ?? -1
+            // Both are read before either is judged, so that a bad pair does not shift the pairs after it.
+            let number = head.next() ?|> intOf(_) ?? -1
+            let offset = head.next() ?|> intOf(_) ?? -1
             if number < 0 ∨ offset < 0 ∨ first + offset ≥ bytes.length
                 continue
-            let body = PdfParser(bytes)
-            body.position = first + offset
-            if let inner = body.next()
-                found.push((number, inner))
+            found.push((number, PdfParser.at(bytes, first + offset).next() ?? continue))
         → found
 
 /** The object number written before the `obj` at index `at`: `12 0 obj`. -1 if no two numbers stand there. */
@@ -227,9 +216,7 @@ fn streamEnd(data: [int], start: int, entries: [str: PdfObject]) → int
     let stated = start + (intOf(entries["Length"] ?? PdfNull) ?? -1)
     if stated ≥ start ∧ endstreamFollows(data, stated)
         → stated
-    var stop = find(data, ENDSTREAM, start)
-    if stop < 0
-        → data.length
+    var stop = find(data, ENDSTREAM, start) ?? → data.length
     if stop > start ∧ data[stop - 1] == 10
         stop -= 1
     if stop > start ∧ data[stop - 1] == 13

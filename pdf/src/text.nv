@@ -42,7 +42,7 @@ class PageText(fonts: [str: Font])
     /** One operator with the values that stood in front of it. */
     fn run(op: str, operands: [PdfObject])
         let n = [numberOf(o) ?? 0.0 for o in operands]
-        let last = if operands.length > 0 then operands[operands.length - 1] else PdfNull
+        let last = operands.last() ?? PdfNull
         match op
             "q": saved.push(page)
             "Q": restore()
@@ -96,7 +96,7 @@ class PageText(fonts: [str: Font])
         place()
         add(codes.map(c → font.meaning(c)).join(""))
         let widths = ∑ c ∈ codes: font.width(c) / 1000.0 * size + charSpace
-        let spaces = if font.wide then 0 else codes.filter(c → c == 32).length
+        let spaces = if font.wide then 0 else codes.count(c → c == 32)
         pen = Matrix.shift(widths + spaces.toFloat() * wordSpace, 0.0).followedBy(pen)
         let end = pen.followedBy(page)
         shown = true
@@ -157,8 +157,7 @@ pub fn textOf(content: [int], fonts: [str: Font]) → str
     let p = PdfParser(content)
     let page = PageText(fonts)
     var operands: [PdfObject] = []
-    while ¬p.atEnd()
-        let o = p.next() ?? PdfNull
+    for o in p.objects()
         let op = wordOf(o)
         if op == ""
             operands.push(o)

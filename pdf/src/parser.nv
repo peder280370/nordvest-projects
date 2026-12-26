@@ -2,6 +2,8 @@
  * Reading PDF syntax: bytes into objects (ISO 32000-1, 7.2 and 7.3).
  *
  *     one object at a time    let p = PdfParser(bytes); p.next() → PdfObject?
+ *     every object            for o in PdfParser(bytes).objects() …
+ *     from the middle         PdfParser.at(bytes, index)
  *
  * The same syntax serves the file, where words such as `obj` appear between
  * the objects, and a page's content, where the words are drawing operators.
@@ -42,7 +44,7 @@ pub pure fn hexValue(b: int) → int
 pub fn hexPairs(digits: [int]) → [int]
     example hexPairs([4, 8, 6, 5]) == [72, 101]
     example hexPairs([4]) == [64]
-    → [digits[i] * 16 + (if i + 1 < digits.length then digits[i + 1] else 0) for i in [0, digits.length[ if i % 2 == 0]
+    → [pair[0] * 16 + (pair.get(1) ?? 0) for pair in digits.chunked(2)]
 
 /** True if the bytes of `word` stand in `data` at index `at`. */
 pub fn startsAt(data: [int], word: [int], at: int) → bool
@@ -52,16 +54,20 @@ pub fn startsAt(data: [int], word: [int], at: int) → bool
         → false
     → ∀ k ∈ [0, word.length[: data[at + k] == word[k]
 
-/** Where the bytes of `word` next occur in `data` at or after `start`; -1 if nowhere. */
-pub fn find(data: [int], word: [int], start: int) → int
+/**
+ * Where the bytes of `word` next occur in `data` at or after `start`.
+ *
+ * nil: they occur nowhere from there on.
+ */
+pub fn find(data: [int], word: [int], start: int) → int?
     example find("abcabc".bytes(), "ca".bytes(), 0) == 2
-    example find("abc".bytes(), "x".bytes(), 0) == -1
+    example find("abc".bytes(), "x".bytes(), 0) == nil
     var i = max(0, start)
     while i + word.length ≤ data.length
         if data[i] == word[0] ∧ startsAt(data, word, i)
             → i
         i += 1
-    → -1
+    → nil
 
 /** The text of bytes that are each one character: Latin-1. */
 pub fn latin1(bytes: [int]) → str
@@ -72,6 +78,17 @@ pub fn latin1(bytes: [int]) → str
 pub class PdfParser(data: [int])
     /** The index of the next byte to read. */
     pub var position: int = 0
+
+    /** A parser of `data` that starts reading at index `position`. */
+    pub static fn at(data: [int], position: int) → PdfParser
+        let p = PdfParser(data)
+        p.position = position
+        → p
+
+    /** The objects that are left, each read when it is asked for. What is no object (a stray `)` or `>`) is left out. */
+    pub fn objects() → Sequence<PdfObject>
+        while ¬atEnd()
+            yield next() ?? continue
 
     /** True when nothing but white space and comments is left. */
     pub fn atEnd() → bool
@@ -249,7 +266,7 @@ pub class PdfParser(data: [int])
         var entries: [str: PdfObject] = [:]
         position += 2
         while ¬closes(62)
-            let key = nameOf(next() ?? PdfNull)
+            let key = next() ?|> nameOf(_)
             let value = next()
             if key ≠ nil ∧ value ≠ nil
                 entries[key] = value

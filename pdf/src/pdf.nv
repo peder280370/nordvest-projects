@@ -30,9 +30,8 @@ pub class Pdf(doc: Document, pages: [PdfObject])
      * aka: load, read, fromFile
      */
     pub static fn open(path: str) → Result<Pdf>
-        if let bytes = readBytes(path)
-            → Pdf.parse(bytes)
-        → Err("pdf: cannot read {path}")
+        let bytes = readBytes(path) ?? → Err("pdf: cannot read {path}")
+        → Pdf.parse(bytes)
 
     /**
      * The document that the bytes of a PDF file hold.
@@ -79,10 +78,8 @@ pub class Pdf(doc: Document, pages: [PdfObject])
 
     /** The fonts of a page, by the names its content uses for them. */
     fn fonts(page: PdfObject) → [str: Font]
-        var found: [str: Font] = [:]
-        for (name, font) in entriesOf(doc.get(doc.get(page, "Resources"), "Font"))
-            found[name] = Font.of(doc, doc.resolve(font))
-        → found
+        let named = entriesOf(doc.get(doc.get(page, "Resources"), "Font"))
+        → named.mapValues(font → Font.of(doc, doc.resolve(font)))
 
     /** The content of a page: one stream, or several that read as one. */
     fn content(page: PdfObject) → Result<[int]>
@@ -91,7 +88,8 @@ pub class Pdf(doc: Document, pages: [PdfObject])
             → if entriesOf(contents).length > 0 then doc.streamBytes(contents) else Ok([])
         var all: [int] = []
         for part in itemsOf(contents)
-            all = all + doc.streamBytes(part)? + [10]
+            all.pushAll(doc.streamBytes(part)?)
+            all.push(10)
         → Ok(all)
 
     /**
@@ -100,7 +98,4 @@ pub class Pdf(doc: Document, pages: [PdfObject])
      * Err: a page's content is in a filter that is not supported, or is damaged.
      */
     pub fn text() → Result<str>
-        var parts: [str] = []
-        for i in [0, pageCount[
-            parts.push(pageText(i)?)
-        → Ok(parts.join("\n\n"))
+        → Ok([pageText(i)? for i in [0, pageCount[].join("\n\n"))

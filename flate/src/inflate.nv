@@ -66,29 +66,31 @@ fn huffman(lengths: [int]) → Huffman?
     for n in [1, 14]
         offsets[n + 1] = offsets[n] + counts[n]
     var symbols = [0 for i in [0, lengths.length[]
-    for s in [0, lengths.length[
-        let n = lengths[s]
-        if n ≠ 0
-            symbols[offsets[n]] = s
-            offsets[n] += 1
+    for (s, n) in lengths.enumerate() if n ≠ 0
+        symbols[offsets[n]] = s
+        offsets[n] += 1
     → Huffman(counts, symbols)
 
-/** The next symbol of the code. -1 if the bits spell no symbol or run out. */
-fn decode(r: BitReader, h: Huffman) → int
+/**
+ * The next symbol of the code.
+ *
+ * nil: the bits spell no symbol, or run out.
+ */
+fn decode(r: BitReader, h: Huffman) → int?
     var code = 0        // the bits read so far
     var first = 0       // the first code of this length
     var index = 0       // where the symbols of this length start
     for n in [1, 15]
         code = code | r.take(1)
         if r.short
-            → -1
+            → nil
         let count = h.counts[n]
         if code - count < first
             → h.symbols[index + (code - first)]
         index += count
         first = (first + count) << 1
         code = code << 1
-    → -1
+    → nil
 
 // ── the tables of the format ──────────────────────────────────────────────────
 
@@ -104,55 +106,51 @@ fn fixedLengths() → [int]
     → [if s < 144 then 8 else if s < 256 then 9 else if s < 280 then 7 else 8 for s in [0, 287]]
 
 // ── blocks ────────────────────────────────────────────────────────────────────
+// Each of these adds what it reads to `out`, and throws what is wrong with the data.
 
 /** A stored block: a length, its complement, and that many bytes as they are. */
-fn stored(r: BitReader, out: [int]) → str?
+fn stored(r: BitReader, out: [int]) throws str
     r.toByte()
     let length = r.take(16)
     let complement = r.take(16)
     if r.short
-        → "the data ends inside a stored block"
+        throw "the data ends inside a stored block"
     if length ≠ (complement ⊕ 0xFFFF)
-        → "a stored block's length does not match its complement"
+        throw "a stored block's length does not match its complement"
     for i in [0, length[
         let byte = r.take(8)
         if r.short
-            → "the data ends inside a stored block"
+            throw "the data ends inside a stored block"
         out.push(byte)
-    → nil
 
 /** The literals and copies of a block, up to its end-of-block symbol. */
-fn coded(r: BitReader, out: [int], literals: Huffman, distances: Huffman) → str?
+fn coded(r: BitReader, out: [int], literals: Huffman, distances: Huffman) throws str
     while true
-        let symbol = decode(r, literals)
-        if symbol < 0
-            → "the data ends, or holds a code that means nothing, inside a block"
+        let symbol = decode(r, literals) ?? throw "the data ends, or holds a code that means nothing, inside a block"
         if symbol == 256
-            → nil
+            return
         if symbol < 256
             out.push(symbol)
-            continue
-        if let problem = copy(r, out, symbol, distances)
-            → problem
-    → nil
+        else
+            copy(r, out, symbol, distances)?
 
 /** A length symbol and the distance after it: that many bytes again, from that far back in the output. */
-fn copy(r: BitReader, out: [int], symbol: int, distances: Huffman) → str?
+fn copy(r: BitReader, out: [int], symbol: int, distances: Huffman) throws str
     if symbol > 285
-        → "a length symbol above 285"
+        throw "a length symbol above 285"
     let length = LENGTH_BASE[symbol - 257] + r.take(LENGTH_EXTRA[symbol - 257])
-    let d = decode(r, distances)
-    if d < 0 ∨ d > 29
-        → "the data ends, or holds a distance that means nothing, inside a block"
+    let unknown = "the data ends, or holds a distance that means nothing, inside a block"
+    let d = decode(r, distances) ?? throw unknown
+    if d > 29
+        throw unknown
     let distance = DISTANCE_BASE[d] + r.take(DISTANCE_EXTRA[d])
     if r.short
-        → "the data ends inside a block"
+        throw "the data ends inside a block"
     if distance > out.length
-        → "a copy reaches back {distance} bytes, before the start of the output"
+        throw "a copy reaches back {distance} bytes, before the start of the output"
     // Byte by byte: a copy may overlap what it writes.
     for i in [0, length[
         out.push(out[out.length - distance])
-    → nil
 
 /** How often a code-length symbol above 15 repeats: 16 and 17 three times or more, 18 eleven or more. */
 fn repeats(r: BitReader, symbol: int) → int
@@ -166,56 +164,47 @@ fn repeats(r: BitReader, symbol: int) → int
  * for code lengths: a symbol below 16 is a length, 16 repeats the one before,
  * 17 and 18 are runs of zeros.
  */
-fn codeLengths(r: BitReader, code: Huffman, total: int) → Result<[int]>
+fn codeLengths(r: BitReader, code: Huffman, total: int) throws str → [int]
     var lengths = [0 for i in [0, total[]
     var at = 0
     while at < total
-        let symbol = decode(r, code)
-        if symbol < 0
-            → Err("the data ends, or holds a code that means nothing, inside the header of a block")
+        let symbol = decode(r, code) ?? throw "the data ends, or holds a code that means nothing, inside the header of a block"
         if symbol == 16 ∧ at == 0
-            → Err("a block repeats a code length before giving one")
+            throw "a block repeats a code length before giving one"
         let value = if symbol < 16 then symbol else if symbol == 16 then lengths[at - 1] else 0
         let times = if symbol < 16 then 1 else repeats(r, symbol)
         if at + times > total
-            → Err("a block gives more code lengths than it stated")
+            throw "a block gives more code lengths than it stated"
         for i in [at, at + times[
             lengths[i] = value
         at += times
-    → Ok(lengths)
+    → lengths
 
 /** A block that begins with its own codes (RFC 1951, 3.2.7). */
-fn dynamic(r: BitReader, out: [int]) → str?
+fn dynamic(r: BitReader, out: [int]) throws str
     let literalCount = r.take(5) + 257
     let distanceCount = r.take(5) + 1
     let lengthCount = r.take(4) + 4
     if r.short
-        → "the data ends inside the header of a block"
+        throw "the data ends inside the header of a block"
     if literalCount > 286 ∨ distanceCount > 30
-        → "a block states more codes than the format has"
+        throw "a block states more codes than the format has"
 
     // The lengths of the two codes are themselves coded, with a code given first.
     var first = [0 for i in [0, 18]]
     for i in [0, lengthCount[
         first[CODE_LENGTH_ORDER[i]] = r.take(3)
-    let lengthCode = huffman(first)
-    if lengthCode == nil
-        → "the code for code lengths is not a code"
-    match codeLengths(r, lengthCode, literalCount + distanceCount)
-        Err(e): → "{e}"
-        Ok(lengths): → ownCodes(r, out, lengths, literalCount)
+    let lengthCode = huffman(first) ?? throw "the code for code lengths is not a code"
+    let lengths = codeLengths(r, lengthCode, literalCount + distanceCount)?
 
-/** The rest of such a block, once the lengths of its codes are known: the first `literalCount` are for literals and lengths. */
-fn ownCodes(r: BitReader, out: [int], lengths: [int], literalCount: int) → str?
+    // The first `literalCount` of them are for literals and lengths, the rest for distances.
     if r.short
-        → "the data ends inside the header of a block"
+        throw "the data ends inside the header of a block"
     if lengths[256] == 0
-        → "a block has no code for its own end"
-    let literals = huffman(lengths[0, literalCount - 1])
-    let distances = huffman(lengths[literalCount, lengths.length - 1])
-    if literals == nil ∨ distances == nil
-        → "the codes of a block are not codes"
-    → coded(r, out, literals, distances)
+        throw "a block has no code for its own end"
+    let literals = huffman(lengths[0, literalCount - 1]) ?? throw "the codes of a block are not codes"
+    let distances = huffman(lengths[literalCount, lengths.length - 1]) ?? throw "the codes of a block are not codes"
+    coded(r, out, literals, distances)?
 
 // ── the stream ────────────────────────────────────────────────────────────────
 
@@ -237,17 +226,17 @@ pub fn inflateFrom(data: [int], start: int) → Result<Inflated>
         let kind = r.take(2)
         if r.short
             → Err("inflate: the data ends where a block should begin")
-        if let problem = block(r, out, kind)
+        if let problem = block(r, out, kind).error
             → Err("inflate: {problem}")
     → Ok(Inflated(out, r.next))
 
 /** One block of the given kind: stored, with the fixed codes, or with its own. */
-fn block(r: BitReader, out: [int], kind: int) → str?
+fn block(r: BitReader, out: [int], kind: int) throws str
     match kind
-        0: → stored(r, out)
-        1: → coded(r, out, huffman(fixedLengths())!, huffman([5 for i in [0, 29]])!)
-        2: → dynamic(r, out)
-        _: → "a block of a kind that does not exist"
+        0: stored(r, out)?
+        1: coded(r, out, huffman(fixedLengths())!, huffman([5 for i in [0, 29]])!)?
+        2: dynamic(r, out)?
+        _: throw "a block of a kind that does not exist"
 
 /**
  * The bytes that a DEFLATE stream holds.

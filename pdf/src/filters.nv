@@ -16,8 +16,8 @@ import std.bytes
 pub fn asciiHex(data: [int]) → [int]
     example asciiHex("48 65 6C>".bytes()) == [72, 101, 108]
     example asciiHex("4>".bytes()) == [64]
-    let end = find(data, [62], 0)
-    let digits = [hexValue(b) for b in (if end < 0 then data else data.take(end)) if hexValue(b) ≥ 0]
+    let end = find(data, [62], 0) ?? data.length
+    let digits = [hexValue(b) for b in data.take(end) if hexValue(b) ≥ 0]
     → hexPairs(digits)
 
 /** The bytes that ASCII85 text stands for: five characters for four bytes, `z` for four zeros, `~>` at the end. */
@@ -34,7 +34,7 @@ pub fn ascii85(data: [int]) → [int]
         else if 33 ≤ b ∧ b ≤ 117
             group.push(b - 33)
         if group.length == 5
-            out = out + bytes85(group, 4)
+            out.pushAll(bytes85(group, 4))
             group = []
     if group.length < 2
         → out
@@ -92,7 +92,7 @@ pub fn unpredict(data: [int], width: int, step: int) → [int]
             let left = if i ≥ step then row[i - step] else 0
             let upperLeft = if i ≥ step then previous[i - step] else 0
             row[i] = (data[at + 1 + i] + predicted(data[at], left, previous[i], upperLeft)) & 255
-        out = out + row
+        out.pushAll(row)
         previous = row
     → out
 
@@ -134,9 +134,7 @@ pub fn decoded(entries: [str: PdfObject], data: [int], resolve: (PdfObject) → 
     // The parameters are one dictionary, or an array with one for each filter.
     let parms = resolve(entries["DecodeParms"] ?? PdfNull)
     var out = data
-    for i in [0, names.length[
-        if names[i] == ""
-            continue
-        let mine = if itemsOf(parms).length > i then resolve(itemsOf(parms)[i]) else parms
-        out = unfiltered(names[i], out, mine, resolve)?
+    for (i, name) in names.enumerate() if name ≠ ""
+        let mine = itemsOf(parms).get(i) ?|> resolve(_) ?? parms
+        out = unfiltered(name, out, mine, resolve)?
     → Ok(out)

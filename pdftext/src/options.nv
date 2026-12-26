@@ -14,24 +14,21 @@ pub class Options(pub path: str, pub page: int, pub marks: bool, pub info: bool,
         var marks = false
         var info = false
         var problem: str? = nil
-        var i = 0
-        while i < arguments.length
-            let a = arguments[i]
+        let rest = arguments.lazy()
+        for a in rest
             if a == "--marks"
                 marks = true
             else if a == "--info"
                 info = true
             else if a == "--page"
                 // The number is the next argument.
-                i += 1
-                page = if i < arguments.length then arguments[i].toInt() ?? 0 else 0
+                page = rest.next() ?|> _.toInt() ?? 0
             else if a.startsWith("--")
                 problem = "there is no option {a}"
             else if path ≠ ""
                 problem = "one file at a time: {path} and {a} were both given"
             else
                 path = a
-            i += 1
         if "--page" ∈ arguments ∧ page < 1
             problem = "--page takes a page number, counted from 1"
         if path == "" ∧ problem == nil
