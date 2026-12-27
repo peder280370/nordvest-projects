@@ -1,0 +1,239 @@
+/**
+ * web.auth.oauth: signing in with an identity provider, as the protocol has it (OAuth 2 with OpenID
+ * Connect: the authorisation code flow, with PKCE). Nothing here knows of a web application; the routes
+ * and the session that use it are `web.auth.signin`.
+ *
+ *     let provider = Provider.discover("https://id.example.com/realms/demo")?     reads its configuration and its keys
+ *     let client = Client(provider, "my-app", secret)                             as the provider has the program registered
+ *
+ *     client.signInUrl(redirect, state, nonce, verifier)      where to send the browser; the three are `Secret.token()`s kept for it
+ *     let tokens = client.exchange(code, redirect, verifier)?  when the browser comes back with a code
+ *     let who = client.identity(tokens, nonce)?                the ID token, checked: who.subject, who.text("email")
+ *     client.access(token)?                                    an access token someone else sent, checked
+ *     client.refresh(tokens.refresh)?                          new tokens for old
+ *     client.signOutUrl(back)                                  where the provider ends its own session
+ *
+ * The browser is sent to the provider with a `state`, which must come back unchanged; with a `nonce`,
+ * which the provider writes into the ID token; and with the hash of a `verifier`, which is shown only
+ * when the code is exchanged, so that a code that somebody else caught is of no use to them (PKCE, RFC 7636).
+ * A token that was checked and held is taken again for a minute without checking (`provider.cacheSeconds`),
+ * and the provider's keys are fetched again every ten minutes (`provider.keysSeconds`) and when a token
+ * names a key that is not among them. Each program remembers for itself.
+ *
+ * The program talks to the provider itself, over https, to exchange the code: `trust:` and `pin:` are
+ * for a provider whose certificate is of one's own making (`std.net`).
+ */
+
+import std.concurrent
+import std.crypto
+import std.encoding
+import std.hash
+import std.http
+import std.jwt
+import std.time
+import std.url
+import std.value
+
+/** What a provider answered at an address, read as JSON; the error says which address and why not. */
+fn asked(answer: Result<Response>, url: str) → Result<Value>
+    match answer
+        Err(e): → Err("oauth: {url} could not be reached: {e}")
+        Ok(r): → understood(r, url)
+
+fn understood(r: Response, url: str) → Result<Value>
+    let said = r.json() ?? → Err("oauth: {url} answered {r.status}, and not with JSON")
+    if r.ok
+        → Ok(said)
+    let reason = said.strAt("error_description") ?? said.strAt("error") ?? "no reason given"
+    → Err("oauth: {url} answered {r.status}: {reason}")
+
+/** A token that held when it was checked, and until when that is taken as said. */
+class Checked(token: Jwt, until: int)
+
+/** How many checked tokens a provider remembers at most; when there are more, all are forgotten and checked again as they come. */
+let CACHED = 4096
+
+/** The hash of a verifier, as the provider is shown it first (PKCE, the method S256). */
+pub fn challenge(verifier: str) → str
+    example challenge("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk") == "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
+    → Base64.encodeUrl(Hex.decode(sha256(verifier)) ?? [])
+
+/**
+ * An identity provider: where it is, and the keys its tokens are checked against. `discover` reads all
+ * of it from the provider; for one that publishes no configuration, give the addresses and the keys.
+ */
+pub class Provider(pub issuer: str, pub authorization: str, pub token: str, pub var keys: Jwks, pub keysAt: str = "", pub endSession: str? = nil)
+    /** For a provider whose certificate is of one's own making: authorities to trust besides the system's, as a file or as PEM. */
+    pub var trust: str? = nil
+    /** For the same: the SHA-256 of the one certificate to accept. */
+    pub var pin: str? = nil
+    /**
+     * For how many seconds a token that was checked and held is taken without checking it again; 0 checks
+     * every time. A signature costs some milliseconds to check, and a page may ask a hundred times with
+     * one token. For this long a token is still taken after the provider has withdrawn the key that
+     * signed it, and never beyond the token's own end.
+     */
+    pub var cacheSeconds: int = 60
+    /** How old the keys may get before they are fetched again, in seconds: a key that the provider has withdrawn is trusted that long at most. */
+    pub var keysSeconds: int = 600
+    var fetched: int = nowMs() ÷ 1000
+    var known: [str: Checked] = [:]
+    let turn: Mutex = Mutex()
+
+    /**
+     * Reads what a provider says of itself at `<issuer>/.well-known/openid-configuration`, and fetches
+     * its keys. The issuer is the address as the provider itself writes it, which for a Keycloak is
+     * `https://host/realms/<realm>`; it must be the same to the letter, since tokens are checked against it.
+     *
+     * Err: the provider cannot be reached, does not say what is needed, or says it is another issuer.
+     */
+    pub static fn discover(issuer: str, trust: str? = nil, pin: str? = nil) → Result<Provider>
+        let at = issuer.removeSuffix("/") + "/.well-known/openid-configuration"
+        let said = asked(Http.get(at, trust: trust, pin: pin), at)?
+        if said.strAt("issuer") ≠ issuer
+            → Err("oauth: {at} is the configuration of '{said.strAt("issuer") ?? ""}', and not of '{issuer}'")
+        let authorization = said.strAt("authorization_endpoint") ?? → Err("oauth: {at} names no authorization_endpoint")
+        let token = said.strAt("token_endpoint") ?? → Err("oauth: {at} names no token_endpoint")
+        let keysAt = said.strAt("jwks_uri") ?? → Err("oauth: {at} names no jwks_uri")
+        let keys = Jwks.fetch(keysAt, trust: trust, pin: pin)?
+        let provider = Provider(issuer, authorization, token, keys, keysAt, said.strAt("end_session_endpoint"))
+        provider.trust = trust
+        provider.pin = pin
+        → Ok(provider)
+
+    /** Fetches the keys again, and forgets every token that was checked against the old ones. A provider that cannot be reached leaves the keys as they were. */
+    fn fetchKeys(now: int)
+        fetched = now
+        keys = Jwks.fetch(keysAt, trust: trust, pin: pin) ?? return
+        turn.lock()
+        defer turn.unlock()
+        known = [:]
+
+    /**
+     * Fetches the keys again when they are `keysSeconds` old, and where a token names one that is not
+     * among them, which is how a provider's new key is first met; for that at most every ten seconds,
+     * so that tokens with made-up key names cannot have the provider asked without end.
+     */
+    fn renewed(token: str, now: int)
+        if keysAt == ""
+            return
+        if now - fetched ≥ keysSeconds
+            fetchKeys(now)
+        let read = Jwt.read(token) ?? return
+        let named = read.keyId ?? return
+        if ¬keys.has(named) ∧ now - fetched ≥ 10
+            fetchKeys(now)
+
+    /** A token that was checked and found good less than `cacheSeconds` ago, and has not run out since. */
+    fn recalled(mark: str, now: int) → Jwt?
+        turn.lock()
+        defer turn.unlock()
+        let found = known[mark] ?? → nil
+        → if found.until > now then found.token else nil
+
+    fn remember(mark: str, token: Jwt, now: int)
+        let until = min(now + cacheSeconds, token.expires ?? now)
+        if until ≤ now
+            return
+        turn.lock()
+        defer turn.unlock()
+        if known.length ≥ CACHED
+            known = [:]
+        known[mark] = Checked(token, until)
+
+    /**
+     * A token of this provider, checked against its keys. The answer for a token that held is kept for
+     * `cacheSeconds`, so that the requests of one page, each with the same token, cost one check of a
+     * signature and not a hundred.
+     *
+     * Err: with the reason, for a token that the provider did not sign, that is not in force, or that is not for `audience`.
+     */
+    pub fn checked(token: str, audience: str?) → Result<Jwt>
+        let now = nowMs() ÷ 1000
+        let mark = "{sha256(token)} {audience ?? ""}"
+        if let before = if cacheSeconds > 0 then recalled(mark, now) else nil
+            → Ok(before)
+        renewed(token, now)
+        let held = Jwt.verify(token, keys, issuer: issuer, audience: audience)?
+        remember(mark, held, now)
+        → Ok(held)
+
+/** What the provider hands out for a code: the tokens. */
+pub class Tokens(pub access: str, pub id: str, pub refresh: str?, pub expiresIn: int)
+
+/**
+ * This program as the provider knows it: the name and the secret it is registered with there, and the
+ * `scopes` it asks for, of which `openid` is the one that makes it a sign-in.
+ */
+pub class Client(pub provider: Provider, pub id: str, pub secret: str, pub scopes: str = "openid profile email")
+    /**
+     * The address to send the browser to, so that the user signs in at the provider and comes back to
+     * `redirect` with a code: an address of this site that the provider has registered for it. `state`,
+     * `nonce` and `verifier` are three secrets made for this one sign-in (`Secret.token()`) and kept
+     * until the browser is back.
+     */
+    pub fn signInUrl(redirect: str, state: str, nonce: str, verifier: str) → str
+        let query = Query.of(["response_type": "code", "client_id": id, "redirect_uri": redirect, "scope": scopes,
+            "state": state, "nonce": nonce, "code_challenge": challenge(verifier), "code_challenge_method": "S256"])
+        → "{provider.authorization}?{query}"
+
+    /** The tokens that the provider gives for a form sent to its token address by this program, which says who it is the Basic way. */
+    fn granted(form: [str: str]) → Result<Tokens>
+        let who = Base64.encode(Utf8.encode("{Percent.encode(id)}:{Percent.encode(secret)}"))
+        let headers = ["Authorization": "Basic {who}", "Accept": "application/json"]
+        let sent = Http.post(provider.token, Query.of(form).toString(), "application/x-www-form-urlencoded", headers: headers, trust: provider.trust, pin: provider.pin)
+        let said = asked(sent, provider.token)?
+        let access = said.strAt("access_token") ?? → Err("oauth: {provider.token} gave no access_token")
+        → Ok(Tokens(access, said.strAt("id_token") ?? "", said.strAt("refresh_token"), said.intAt("expires_in") ?? 0))
+
+    /**
+     * Exchanges the code that the browser came back with for tokens. `redirect` and `verifier` are those
+     * of `signInUrl`. A code is good once, and for a minute or so.
+     *
+     * Err: the provider cannot be reached, or refuses: the code is used or too old, the verifier is another, the secret is wrong.
+     */
+    pub fn exchange(code: str, redirect: str, verifier: str) → Result<Tokens>
+        → granted(["grant_type": "authorization_code", "code": code, "redirect_uri": redirect, "code_verifier": verifier])
+
+    /**
+     * New tokens for a refresh token, when the access token has run out.
+     *
+     * Err: the provider cannot be reached, or refuses: the user signed out there, or the token is too old.
+     */
+    pub fn refresh(refreshToken: str) → Result<Tokens>
+        → granted(["grant_type": "refresh_token", "refresh_token": refreshToken])
+
+    /**
+     * Who signed in: the ID token of `tokens`, checked. It must be signed by the provider, be in force,
+     * be made for this program, and hold the `nonce` that was sent along when the browser left.
+     *
+     * Err: with the reason, for a token that fails any of it, and where the provider gave no ID token
+     *     (the scopes then lack `openid`).
+     */
+    pub fn identity(tokens: Tokens, nonce: str) → Result<Jwt>
+        if tokens.id == ""
+            → Err("oauth: the provider gave no ID token: 'openid' must be among the scopes")
+        let who = provider.checked(tokens.id, id)?
+        if ¬Secret.same(who.text("nonce") ?? "", nonce)
+            → Err("oauth: the ID token is not the answer to this sign-in (another nonce)")
+        → Ok(who)
+
+    /**
+     * An access token that came with a request, checked: signed by the provider and in force. With an
+     * `audience` it must also be made for that name. Not every provider's access tokens can be read;
+     * a Keycloak's can.
+     *
+     * Err: with the reason, for a token that fails any of it or is no token that can be read.
+     */
+    pub fn access(token: str, audience: str? = nil) → Result<Jwt>
+        → provider.checked(token, audience)
+
+    /**
+     * Where to send the browser to end the provider's own session, after which it comes back to `back`,
+     * an address the provider has registered for that.
+     *
+     * nil: the provider names no such address.
+     */
+    pub fn signOutUrl(back: str) → str?
+        let end = provider.endSession ?? → nil
+        → "{end}?{Query.of(["client_id": id, "post_logout_redirect_uri": back])}"

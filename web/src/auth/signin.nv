@@ -1,0 +1,209 @@
+/**
+ * web.auth.signin: signing in to a site with an identity provider, and keeping who signed in.
+ *
+ *     let provider = Provider.discover("https://id.example.com/realms/demo")?
+ *     let signIn = SignIn.on(app, Client(provider, "my-app", secret))      adds /login, /login/callback and /logout
+ *
+ *     app.get("/account", signIn.required(account))            only for one who is signed in; a browser is sent to sign in
+ *     let admin = app.group("/admin")                          the routes added to `admin`, and only those:
+ *     admin.use(signIn.role("keeper"))                         only with a role; 403 without it
+ *     admin.get("/", overview)
+ *     signIn.user(req) → User?                                 who asks: user.name, user.email, user.roles, user.has("keeper")
+ *
+ *     <a href="/login">Sign in</a>                             on a page; /login?back=/account comes back there
+ *     <form method="post" action="/logout"><button>Sign out</button></form>
+ *
+ * `GET /login` sends the browser to the provider, where the user signs in; the provider sends it back
+ * to `/login/callback`, which the provider must have registered for this program, and there the code
+ * it brings is exchanged for tokens, the ID token is checked, and who it names is put in the session:
+ * the provider's name for the user, the name to show, the address and the roles. The tokens themselves
+ * are not kept. Signing out is a POST, so that no link elsewhere can do it, and ends the session here
+ * and then at the provider.
+ *
+ * A request that brings an access token of the same provider (`Authorization: Bearer …`), as a script
+ * or another service does, is taken for whom the token names, with no session.
+ *
+ * The session is the application's: a cookie that is signed and that the browser can read. Set
+ * `app.secret`, or everyone is signed out when the program starts again.
+ */
+
+import web
+import web.auth.oauth
+import std.crypto
+import std.http
+import std.jwt
+import std.toml
+import std.value
+
+/** One who is signed in. `subject` is the provider's own name for the user, which does not change; `name` is the one to show. */
+pub class User(pub subject: str, pub name: str, pub email: str, pub roles: [str])
+    /** True if the user has this role. */
+    pub fn has(role: str) → bool
+        → role ∈ roles
+
+    /** The user as a page is given it: `user.name`, `user.email`, `user.roles`. */
+    pub fn toValue() → Value
+        → Map(["subject": Str(subject), "name": Str(name), "email": Str(email), "roles": List([Str(r) for r in roles])])
+
+/** The texts of a claim that is a list of them. */
+fn texts(claim: Value?) → [str]
+    let items = (claim ?? → []).asList() ?? → []
+    → [(v.asStr() ?? "") for v in items if v.asStr() ≠ nil]
+
+/** Sign-in for an application, by a client of an identity provider. Made by `SignIn.on`. */
+pub class SignIn(app: App, client: Client, loginPath: str, callbackPath: str, logoutPath: str)
+    /**
+     * Where the site is, as the browser reaches it and as the provider has it registered:
+     * `https://notes.example.com`. Empty, it is taken from each request, which will do on one's own machine
+     * and is wrong behind a proxy.
+     */
+    pub var base: str = ""
+    /** Where in a token the roles are: a path to a list of texts. This is where a Keycloak puts the roles of a realm. */
+    pub var rolesAt: str = "realm_access.roles"
+    /** Where the browser goes when it has signed out. */
+    pub var afterSignOut: str = "/"
+    /** Whom an access token that comes with a request must be made for (`aud`), if anyone in particular. */
+    pub var audience: str? = nil
+
+    /**
+     * Adds signing in to an application: the three routes, at these paths unless others are given.
+     * The provider must have `<site>/login/callback` registered as an address to come back to.
+     */
+    pub static fn on(app: App, client: Client, login: str = "/login", callback: str = "/login/callback", logout: str = "/logout") → SignIn
+        let s = SignIn(app, client, login, callback, logout)
+        app.get(login, s.leave)
+        app.get(callback, s.arrive)
+        app.post(logout, s.end)
+        → s
+
+    /**
+     * Sign-in as the settings have it: `oauth.issuer`, the provider's address; `oauth.client` and
+     * `oauth.secret`, the program as it is registered there; and where they are set, `oauth.scopes`,
+     * `oauth.trust` (a file of authorities, for a provider with a certificate of one's own making)
+     * and `server.url`, where the site is reached.
+     *
+     * nil: `oauth.issuer` is empty or not among the settings: the site has no sign-in.
+     * Err: the provider cannot be reached or is not the one named.
+     */
+    pub static fn configured(app: App, settings: Settings) → Result<SignIn?>
+        let issuer = if settings.has("oauth.issuer") then settings.text("oauth.issuer") else ""
+        if issuer == ""
+            → Ok(nil)
+        let trust = if settings.has("oauth.trust") ∧ settings.text("oauth.trust") ≠ "" then settings.text("oauth.trust") else nil
+        let provider = Provider.discover(issuer, trust: trust)?
+        let client = Client(provider, settings.text("oauth.client"), settings.text("oauth.secret"))
+        if settings.has("oauth.scopes") ∧ settings.text("oauth.scopes") ≠ ""
+            client.scopes = settings.text("oauth.scopes")
+        let s = SignIn.on(app, client)
+        s.base = if settings.has("server.url") then settings.text("server.url").removeSuffix("/") else ""
+        → Ok(s)
+
+    // ── Who asks ──────────────────────────────────────────────────────────────
+
+    /**
+     * Who sent a request: the one who signed in with this browser, or the one whom the access token
+     * that came with the request names.
+     *
+     * nil: nobody is signed in, and the request brought no token that holds.
+     */
+    pub fn user(request: Request) → User?
+        let session = app.session(request)
+        if let subject = session["user"]
+            → User(subject, session["user.name"] ?? subject, session["user.email"] ?? "", (session["user.roles"] ?? "").split(" ").filter(r → r ≠ ""))
+        let given = request.header("Authorization") ?? → nil
+        if ¬given.lower().startsWith("bearer ")
+            → nil
+        let token = client.access(given.slice(7).trim(), audience) ?? → nil
+        → named(token, token)
+
+    /** The user that a checked token names, with the roles of another: the ID token says who, and for a Keycloak the access token says what roles. */
+    fn named(who: Jwt, roles: Jwt) → User?
+        let subject = who.subject ?? → nil
+        let held = (texts(who.claim(rolesAt)) + texts(roles.claim(rolesAt))).unique()
+        → User(subject, who.text("preferred_username") ?? who.text("name") ?? subject, who.text("email") ?? "", held)
+
+    /** The address of this site that a path is at, as the browser reaches it. */
+    fn here(request: Request, path: str) → str
+        if base ≠ ""
+            → base + path
+        → "{if app.secureCookies then "https" else "http"}://{request.header("Host") ?? "localhost"}{path}"
+
+    /** What is done for one who must sign in first: a browser asking for a page is sent to do so and comes back; anything else is told 401. */
+    fn refused(request: Request) → Response
+        if request.method == "GET" ∧ (request.header("Accept") ?? "").contains("text/html")
+            → Response.redirect("{loginPath}?{Query.of(["back": request.target])}")
+        → Response.error(401, "sign in first").with("WWW-Authenticate", "Bearer")
+
+    /**
+     * The handler, for those who are signed in only: `app.get("/account", signIn.required(account))`.
+     * It is middleware too, for a group of routes: `let mine = app.group("/account")`, `mine.use(signIn.required)`,
+     * and then the routes added to `mine`.
+     */
+    pub fn required(next: Handler) → Handler
+        → request → if user(request) == nil then refused(request) else next(request)
+
+    /** Middleware for those who are signed in and have a role: 403 for one who is signed in without it. */
+    pub fn role(name: str) → Middleware
+        → next → request → allowed(next, request, name)
+
+    fn allowed(next: Handler, request: Request, role: str) → Response
+        let who = user(request) ?? → refused(request)
+        → if who.has(role) then next(request) else Response.error(403, "this needs the role '{role}'")
+
+    // ── The three routes ──────────────────────────────────────────────────────
+
+    /** A path of this site to come back to, from what a request asks for: never an address elsewhere. */
+    fn back(asked: str?) → str
+        let path = asked ?? "/"
+        → if path.startsWith("/") ∧ ¬path.startsWith("//") ∧ ¬path.contains("\\") then path else "/"
+
+    /** GET /login: off to the provider, with what is needed to know the browser again when it is back. */
+    fn leave(request: Request) → Response
+        let state = Secret.token()
+        let nonce = Secret.token()
+        let verifier = Secret.token()
+        let session = app.session(request)
+        session["signin"] = "{state} {nonce} {verifier}"
+        session["signin.back"] = back(request.query["back"])
+        → Response.redirect(client.signInUrl(here(request, callbackPath), state, nonce, verifier), 302)
+
+    /** GET /login/callback: back from the provider, with a code or with the reason there is none. */
+    fn arrive(request: Request) → Response
+        let session = app.session(request)
+        let kept = (session["signin"] ?? "").split(" ")
+        let to = back(session["signin.back"])
+        session.remove("signin")
+        session.remove("signin.back")
+        if let problem = request.query["error"]
+            → Response.error(401, "signing in did not happen: {request.query["error_description"] ?? problem}")
+        if kept.length ≠ 3 ∨ ¬Secret.same(kept[0], request.query["state"] ?? "")
+            → Response.error(400, "this is not the answer to a sign-in that this browser began: begin again at {loginPath}")
+        let code = request.query["code"] ?? → Response.error(400, "the provider sent no code")
+        match signedIn(request, code, kept[1], kept[2])
+            Ok(who): → remember(session, who, to)
+            Err(e): → failed("{e}")
+
+    fn failed(reason: str) → Response
+        eprintln("{app.name}: signing in failed: {reason}")
+        → Response.error(401, "signing in failed")
+
+    /** The user that a code stands for: the code exchanged, and the tokens checked. */
+    fn signedIn(request: Request, code: str, nonce: str, verifier: str) → Result<User>
+        let tokens = client.exchange(code, here(request, callbackPath), verifier)?
+        let who = client.identity(tokens, nonce)?
+        let user = named(who, client.access(tokens.access) ?? who) ?? → Err("the ID token names nobody (it has no sub)")
+        → Ok(user)
+
+    fn remember(session: Session, who: User, to: str) → Response
+        session["user"] = who.subject
+        session["user.name"] = who.name
+        session["user.email"] = who.email
+        session["user.roles"] = who.roles.join(" ")
+        → Response.redirect(to)
+
+    /** POST /logout: the session here is ended, and then the provider's. */
+    fn end(request: Request) → Response
+        let session = app.session(request)
+        for name in ["user", "user.name", "user.email", "user.roles"]
+            session.remove(name)
+        → Response.redirect(client.signOutUrl(here(request, afterSignOut)) ?? afterSignOut)

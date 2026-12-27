@@ -26,6 +26,18 @@ secret = ""
 certificate = ""
 # A file with the private key of that certificate (PEM)
 key = ""
+# Where the site is reached, as the identity provider has it registered: https://pdftext.example.com
+url = ""
+
+[oauth]
+# The address of an identity provider to sign in with (OpenID Connect); without one the site is open to all
+issuer = ""
+# The name this program is registered under at the provider
+client = "pdftext"
+# The secret it is registered with there
+secret = ""
+# A file of certificate authorities to trust besides the system's, for a provider whose certificate is of one's own making
+trust = ""
 """
 
 /** What the command line of pdftext asks for. */

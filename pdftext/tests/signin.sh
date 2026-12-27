@@ -1,0 +1,63 @@
+#!/bin/bash
+# Signing in to pdftext with a Keycloak, as a browser does and as a script does. It needs Docker and curl:
+# the Keycloak of docker-compose.yml is started if it is not running, and then stopped again.
+# Not part of tests/run.sh, which needs neither.
+cd "$(dirname "$0")/.." || exit 1
+command -v docker > /dev/null && command -v curl > /dev/null || { echo "skip: this needs docker and curl"; exit 0; }
+
+REALM="http://localhost:8180/realms/pdftext"
+SITE="http://localhost:18080"
+JAR="$PWD/tests/signin.cookies"
+LOG="$PWD/tests/signin.log"
+failed=0
+check() {  # name, expected, actual
+    if [ "$2" = "$3" ]; then echo "ok   $1"; else echo "FAIL $1"; echo "  expected: $2"; echo "  actual:   $3"; failed=1; fi
+}
+
+started=""
+if ! curl -s -o /dev/null "$REALM"; then
+    docker compose up -d > /dev/null 2>&1 || { echo "skip: docker compose could not start the Keycloak"; exit 0; }
+    started=yes
+fi
+for _ in $(seq 1 60); do curl -s -o /dev/null -f "$REALM/.well-known/openid-configuration" && break; sleep 1; done
+
+nv build -o pdftext.bin > /dev/null 2>&1 || { echo "FAIL pdftext does not build"; exit 1; }
+./pdftext.bin --serve --server.port 18080 --oauth.issuer "$REALM" --oauth.secret pdftext-development-secret > "$LOG" 2>&1 &
+SERVER=$!
+for _ in $(seq 1 20); do curl -s -o /dev/null "$SITE/" && break; sleep 0.2; done
+rm -f "$JAR"
+browse() { curl -s -b "$JAR" -c "$JAR" -H 'Accept: text/html' "$@"; }
+
+# Nobody is signed in: the page says so, and a file is not read.
+check "the first page asks to sign in"  '<p><a class="button" href="/login">Sign in</a></p>' "$(browse "$SITE/" | grep 'href="/login"')"
+check "a file from nobody: 401"         "401" "$(curl -s -o /dev/null -w '%{http_code}' -F document=@tests/files/printed.pdf "$SITE/api/text")"
+
+# As a browser: to the provider, its form filled in, and back.
+FORM=$(browse -L "$SITE/login?back=/" | grep -o 'action="[^"]*"' | head -1 | sed 's/action="//; s/"$//; s/&amp;/\&/g')
+check "the provider shows its form"     "$REALM/login-actions/authenticate" "${FORM%%\?*}"
+PAGE=$(browse -L -d username=alice -d password=alice "$FORM")
+check "back, and signed in"             "Signed in as alice" "$(echo "$PAGE" | grep -o 'Signed in as [a-z]*')"
+check "a file from alice"               "<pre>Hello from a real PDF." "$(browse -F document=@tests/files/printed.pdf "$SITE/text" | grep '<pre>')"
+check "a code is good once"             "400" "$(browse -o /dev/null -w '%{http_code}' "$SITE/login/callback?code=x&state=y")"
+
+# Signing out: here, and then at the provider.
+OUT=$(browse -o /dev/null -w '%{http_code} %{redirect_url}' -X POST "$SITE/logout")
+check "signing out goes to the provider" "303 $REALM/protocol/openid-connect/logout" "${OUT%%\?*}"
+check "and nobody is signed in"         "1" "$(browse "$SITE/" | grep -c 'href="/login"')"
+
+# A password that is wrong signs nobody in.
+rm -f "$JAR"
+FORM=$(browse -L "$SITE/login" | grep -o 'action="[^"]*"' | head -1 | sed 's/action="//; s/"$//; s/&amp;/\&/g')
+browse -L -o /dev/null -d username=alice -d password=wrong "$FORM"
+check "a wrong password"                "1" "$(browse "$SITE/" | grep -c 'href="/login"')"
+
+# As a script: an access token of the provider with the request.
+TOKEN=$(curl -s -d grant_type=password -d client_id=pdftext -d client_secret=pdftext-development-secret -d username=bob -d password=bob "$REALM/protocol/openid-connect/token" | sed 's/.*"access_token":"\([^"]*\)".*/\1/')
+check "a file with bob's token"         '{"name":"printed.pdf","version":"1.3"' "$(curl -s -H "Authorization: Bearer $TOKEN" -F document=@tests/files/printed.pdf "$SITE/api/text" | cut -c1-37)"
+check "a token that was changed: 401"   "401" "$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer ${TOKEN%??}xx" -F document=@tests/files/printed.pdf "$SITE/api/text")"
+
+kill "$SERVER" 2> /dev/null; wait "$SERVER" 2> /dev/null
+[ $failed = 1 ] && { echo "--- what pdftext wrote ---"; cat "$LOG"; }
+rm -f "$JAR" "$LOG" pdftext.bin
+[ -n "$started" ] && docker compose down > /dev/null 2>&1
+exit $failed

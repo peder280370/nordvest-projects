@@ -38,7 +38,13 @@
  * Handlers and middleware are those of `std.http`: `Request → Response`, and a function from a handler to a
  * handler. `app.handle(Request.of("GET", "/"))` answers a request without a server, which is how a site is tested.
  *
- * Not here yet: signing in with an identity provider.
+ * Who may ask is in modules of their own, which a site that does not import them does not carry:
+ *
+ *     web.auth.basic     a name and a password asked for by the browser: `admin.use(basic("office", users([…])))`
+ *     web.auth.signin    signing in with an identity provider (OpenID Connect): `SignIn.on(app, client)`,
+ *                        `signIn.required(handler)`, `signIn.role("keeper")`, `signIn.user(req)`
+ *     web.auth.oauth     the protocol under it, which knows nothing of an application: `Provider.discover(issuer)`,
+ *                        `Client(provider, id, secret)`
  */
 
 import std.concurrent

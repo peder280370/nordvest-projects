@@ -51,6 +51,19 @@ if command -v curl > /dev/null; then
     check "served: where it listens" "pdftext: listening on $SITE" "$(head -1 tests/serve.log)"
     kill "$SERVER" 2> /dev/null; wait "$SERVER" 2> /dev/null
     rm -f tests/serve.log
+
+    # Over https, with the certificate that the tests of web have: curl trusts it by --cacert, and not without.
+    CERT="$PWD/../web/tests/files/site.crt"
+    SITE="https://localhost:$PORT"
+    "$P" --serve --server.port "$PORT" --server.certificate "$CERT" --server.key "${CERT%.crt}.key" > "$LOG" 2>&1 &
+    SERVER=$!
+    for _ in 1 2 3 4 5 6 7 8 9 10; do curl -s -o /dev/null --cacert "$CERT" "$SITE/" && break; sleep 0.2; done
+    check "https: a file as JSON"    "$JSON" "$(curl -s --cacert "$CERT" -F document=@tests/files/printed.pdf "$SITE/api/text")"
+    check "https: where it listens"  "pdftext: listening on https://127.0.0.1:$PORT" "$(head -1 "$LOG")"
+    curl -s -o /dev/null "$SITE/"; check "https: a certificate nobody signed is refused" "60" "$?"
+    kill "$SERVER" 2> /dev/null; wait "$SERVER" 2> /dev/null
+    rm -f "$LOG"
+    "$P" --serve --server.certificate nowhere.crt --server.key nowhere.key > /dev/null 2>&1; check "https: no such certificate: status 1" "1" "$?"
 else
     echo "skip served: curl is not installed"
 fi

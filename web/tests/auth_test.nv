@@ -1,0 +1,273 @@
+/**
+ * Tests of web.auth: Basic, the protocol against a provider that this file plays itself, and the
+ * routes and guards of sign-in. The provider here cannot sign, so a whole sign-in is not among them:
+ * that is tried against a Keycloak by `pdftext/tests/signin.sh`.
+ */
+import web
+import web.auth.basic
+import web.auth.oauth
+import web.auth.signin
+import std.encoding
+import std.http
+import std.jwt
+import std.test
+import std.url
+import std.value
+
+/** A key set, and a token it signed for alice with the role reader, from https://id.example.com/realms/demo, in force until 2033. */
+let KEYS = r"""{"keys":[{"kty":"RSA","kid":"enc-1","use":"enc","n":"9TyY4TKE5hdKyNel3O0T-c2ZfBPqNnuhwIOHJPVGWfZQQIyYFvwJXdN7R2QY5VfNZoyHtd9QLKSfRTdEIjvzjDq32zKWj9mo9mWPCepHIsizeKS6oVo2iRFLbqSBflAzO8NWrGMlFGTRSM4jz_bHXyEdzBlpaBw3sx45tzpycmd0GJaNR-PGCPGCsDLknH8-jSRjOF1e18EjKs0ZeWg_YbYPKFA5xE7na8Dmcqnw85CpQodx8lBho2Ez93uxlOgtbNllUwySlvBj8ZsOUNZlZB632RHloh20_lzHf-QksmQ5jhjT1kX2XWmm004cw27THEtUY3-S5If2bQQ-4qAZ6w","e":"AQAB"},{"kty":"RSA","kid":"sig-1","use":"sig","alg":"RS256","n":"9TyY4TKE5hdKyNel3O0T-c2ZfBPqNnuhwIOHJPVGWfZQQIyYFvwJXdN7R2QY5VfNZoyHtd9QLKSfRTdEIjvzjDq32zKWj9mo9mWPCepHIsizeKS6oVo2iRFLbqSBflAzO8NWrGMlFGTRSM4jz_bHXyEdzBlpaBw3sx45tzpycmd0GJaNR-PGCPGCsDLknH8-jSRjOF1e18EjKs0ZeWg_YbYPKFA5xE7na8Dmcqnw85CpQodx8lBho2Ez93uxlOgtbNllUwySlvBj8ZsOUNZlZB632RHloh20_lzHf-QksmQ5jhjT1kX2XWmm004cw27THEtUY3-S5If2bQQ-4qAZ6w","e":"AQAB"}]}"""
+let ALICE = "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCIsImtpZCI6InNpZy0xIn0.eyJpc3MiOiJodHRwczovL2lkLmV4YW1wbGUuY29tL3JlYWxtcy9kZW1vIiwic3ViIjoiM2YxYy1hbGljZSIsImF1ZCI6WyJwZGZ0ZXh0IiwiYWNjb3VudCJdLCJleHAiOjIwMDAwMDAwMDAsIm5iZiI6MTcwMDAwMDAwMCwiaWF0IjoxNzAwMDAwMDAwLCJwcmVmZXJyZWRfdXNlcm5hbWUiOiJhbGljZSIsImVtYWlsIjoiYWxpY2VAZXhhbXBsZS5jb20iLCJyZWFsbV9hY2Nlc3MiOnsicm9sZXMiOlsicmVhZGVyIl19fQ.MOgt-kk41wH27NhwtN-H5V7INsUj-cNMjXvCtnrazZqhy-tg7Pc-QRPWplsp0zCmu-kwXBuiy1dYudsnyB56GbC8YlWqMDjf-PFcX_Om0J4VYHlYSbyG51UJgRbawmo6WN6rD9i2mpaW1y4UAVZfX9Kjmh79YXoIBp2xtc5fChwrdOZDoGE8K9un4voSv1ZkL5XA_EZREO1TyTr1Tbl38Ug7ug6G0YjmM2LR5kxHhWmlNFC7fMMSsdgKZ0lbBausrsW1w9DPVCQcXWqRPLkbQl1lDd_LmhKvpQ3fLZhqvYMwptpM5NT4dS4fNvhJpNBYyoZDjVUTzCTk2k9cfBh0Sw"
+let ISSUER = "https://id.example.com/realms/demo"
+
+// ── Basic ─────────────────────────────────────────────────────────────────────
+
+fn office() → App
+    let app = App("test")
+    app.log = false
+    let admin = app.group("/admin")
+    admin.use(basic("the \"back\" office", users(["ada": "long password", "bo": "another"])))
+    admin.get("/", req → Response.text("hello, {req.value(USER) ?? "?"}"))
+    app.get("/", req → Response.text("open"))
+    → app
+
+fn asUser(name: str, password: str) → Request
+    → Request.of("GET", "/admin/", headers: ["Authorization": "Basic {Base64.encode(Utf8.encode("{name}:{password}"))}"])
+
+@test
+fn basicAsksAndLetsTheRightOnesThrough()
+    let app = office()
+    let asked = app.handle(Request.of("GET", "/admin/"))
+    assertEq(asked.status, 401)
+    assertEq(asked.header("WWW-Authenticate") ?? "", "Basic realm=\"the 'back' office\", charset=\"UTF-8\"")
+    assertEq(app.handle(asUser("ada", "long password")).text, "hello, ada")
+    assertEq(app.handle(asUser("bo", "another")).text, "hello, bo")
+    assertEq(app.handle(asUser("ada", "another")).status, 401)
+    assertEq(app.handle(asUser("eve", "long password")).status, 401)
+    assertEq(app.handle(asUser("", "")).status, 401)
+    assertEq(app.handle(Request.of("GET", "/")).text, "open")
+
+// ── A provider, played here ───────────────────────────────────────────────────
+
+/** What stands in for an identity provider: its configuration, its keys, and a token address that knows one code. */
+class Stand
+    var issuer: str = ""
+    var asked: [str] = []
+
+    fn configuration(req: Request) → Response
+        → Response.json(Map(["issuer": Str(issuer), "authorization_endpoint": Str(issuer + "/auth"), "token_endpoint": Str(issuer + "/token"),
+            "jwks_uri": Str(issuer + "/keys"), "end_session_endpoint": Str(issuer + "/logout")]))
+
+    fn token(req: Request) → Response
+        let (id, secret) = req.basicAuth() ?? → Response.json(Map(["error": Str("invalid_client")]), 401)
+        let form = req.form()
+        asked.push("{id} {secret} {form["grant_type"] ?? ""} {form["redirect_uri"] ?? ""} {(form["code_verifier"] ?? "").length}")
+        if form["code"] ≠ "the-code"
+            → Response.json(Map(["error": Str("invalid_grant"), "error_description": Str("Code not valid")]), 400)
+        → Response.json(Map(["access_token": Str("opaque"), "id_token": Str(ALICE), "expires_in": Int(300)]))
+
+    /** Starts answering; the server, to stop it. */
+    fn start() → Server
+        let routes = Router()
+        routes.get("/realms/demo/.well-known/openid-configuration", self.configuration)
+        routes.get("/realms/demo/keys", req → Response.jsonText(KEYS))
+        routes.post("/realms/demo/token", self.token)
+        let server = Server(routes.handle)
+        let port = server.start("127.0.0.1", 0) ?? 0
+        issuer = "http://127.0.0.1:{port}/realms/demo"
+        → server
+
+@test
+fn aProviderIsReadFromWhatItSaysOfItself()
+    let stand = Stand()
+    let server = stand.start()
+    defer server.stop()
+    let provider = Provider.discover(stand.issuer) ?? → fail("not discovered")
+    assertEq(provider.authorization, stand.issuer + "/auth")
+    assertEq(provider.token, stand.issuer + "/token")
+    assertEq(provider.endSession ?? "", stand.issuer + "/logout")
+    assertEq(provider.keys.length, 1)
+    // The issuer is as the provider writes it, to the letter.
+    assertTrue(Provider.discover(stand.issuer + "/").isErr())
+    assertTrue(Provider.discover(stand.issuer.replace("127.0.0.1", "localhost")).isErr())
+    assertTrue(Provider.discover("http://127.0.0.1:1/realms/demo").isErr())
+
+@test
+fn theAddressToSignInAtSaysAllThatIsNeeded()
+    let client = Client(Provider(ISSUER, ISSUER + "/auth", ISSUER + "/token", Jwks.parse(KEYS)!), "app one", "s3cret")
+    let address = client.signInUrl("http://localhost:8080/login/callback", "st", "no", "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk")
+    assertTrue(address.startsWith(ISSUER + "/auth?"))
+    let q = Url.parse(address)!.params
+    assertEq(q["response_type"] ?? "", "code")
+    assertEq(q["client_id"] ?? "", "app one")
+    assertEq(q["redirect_uri"] ?? "", "http://localhost:8080/login/callback")
+    assertEq(q["scope"] ?? "", "openid profile email")
+    assertEq("{q["state"] ?? ""} {q["nonce"] ?? ""}", "st no")
+    assertEq(q["code_challenge"] ?? "", "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM")
+    assertEq(q["code_challenge_method"] ?? "", "S256")
+    assertTrue(client.signOutUrl("http://localhost:8080/") == nil)
+
+@test
+fn aCodeIsExchangedAndWhatComesBackIsChecked()
+    let stand = Stand()
+    let server = stand.start()
+    defer server.stop()
+    let client = Client(Provider.discover(stand.issuer)!, "app:one", "s3cret & more")
+    let tokens = client.exchange("the-code", "http://here/login/callback", "v".repeat(43)) ?? → fail("not exchanged")
+    assertEq(tokens.access, "opaque")
+    assertEq(tokens.expiresIn, 300)
+    assertTrue(tokens.refresh == nil)
+    // The program said who it is, and the verifier went along.
+    assertEq(stand.asked[0], "app%3Aone s3cret%20%26%20more authorization_code http://here/login/callback 43")
+    // The stand's ID token is another provider's: it is not taken.
+    assertTrue(client.identity(tokens, "n").isErr())
+    match client.exchange("another-code", "http://here/login/callback", "v")
+        Ok(t): fail("a code that is not valid was exchanged")
+        Err(e): assertTrue("{e}".endsWith("/token answered 400: Code not valid"))
+    assertEq(client.signOutUrl("http://here/") ?? "", stand.issuer + "/logout?client_id=app%3Aone&post_logout_redirect_uri=http%3A%2F%2Fhere%2F")
+
+@test
+fn aTokenThatHeldIsTakenAgainWithoutCheckingForAWhile()
+    let provider = Provider(ISSUER, "", "", Jwks.parse(KEYS)!)
+    assertTrue(provider.checked(ALICE, "pdftext").isOk())
+    // Other keys under the same names: nothing they are asked about holds, and what held before is still taken.
+    let at = KEYS.lastIndexOf("\"n\":\"") + 40
+    provider.keys = Jwks.parse(KEYS.slice(0, at) + "AAAA" + KEYS.slice(at + 4))!
+    assertTrue(provider.checked(ALICE, "pdftext").isOk())
+    assertTrue(provider.checked(ALICE, "account").isErr())
+    assertTrue(provider.checked(ALICE, nil).isErr())
+    provider.cacheSeconds = 0
+    assertTrue(provider.checked(ALICE, "pdftext").isErr())
+
+// ── Sign-in in an application ─────────────────────────────────────────────────
+
+/** A site with sign-in against a provider at `issuer`, whose keys are KEYS; `/become` signs one in without a provider. */
+fn guarded(issuer: str) → (App, SignIn)
+    let app = App("test")
+    app.log = false
+    let provider = Provider(issuer, issuer + "/auth", issuer + "/token", Jwks.parse(KEYS)!, "", issuer + "/logout")
+    let signIn = SignIn.on(app, Client(provider, "pdftext", "s3cret"))
+    app.get("/", req → Response.text("open to {signIn.user(req) ?▷ _.name ?? "anyone"}"))
+    app.get("/account", signIn.required(req → Response.text("the account of {signIn.user(req) ?▷ _.name ?? "?"}")))
+    let keep = app.group("/keep")
+    keep.use(signIn.role("keeper"))
+    keep.get("/all", req → Response.text("kept"))
+    app.get("/become", req → become(app, req))
+    app.get("/peek", req → Response.text(app.session(req)[req.query["name"] ?? ""] ?? "none"))
+    → (app, signIn)
+
+fn become(app: App, req: Request) → Response
+    let session = app.session(req)
+    session["user"] = "id-7"
+    session["user.name"] = "bob"
+    session["user.roles"] = req.query["roles"] ?? ""
+    → Response.text("done")
+
+fn cookieOf(answer: Response) → str
+    → (answer.header("Set-Cookie") ?? "").split(";")[0]
+
+fn browser(path: str, cookie: str = "") → Request
+    → Request.of("GET", path, headers: ["Accept": "text/html", "Cookie": cookie, "Host": "localhost:8080"])
+
+fn bearing(path: str, token: str) → Request
+    → Request.of("GET", path, headers: ["Authorization": "Bearer {token}"])
+
+@test
+fn whatNeedsSigningInSendsABrowserToDoItAndTellsAScript()
+    let (app, signIn) = guarded(ISSUER)
+    assertEq(app.handle(Request.of("GET", "/")).text, "open to anyone")
+    let sent = app.handle(browser("/account?tab=2"))
+    assertEq(sent.status, 303)
+    assertEq(sent.header("Location") ?? "", "/login?back=%2Faccount%3Ftab%3D2")
+    let told = app.handle(Request.of("GET", "/account"))
+    assertEq(told.status, 401)
+    assertEq(told.header("WWW-Authenticate") ?? "", "Bearer")
+
+@test
+fn oneWhoIsSignedInIsKnownAndHeldToTheRoles()
+    let (app, signIn) = guarded(ISSUER)
+    let reader = cookieOf(app.handle(browser("/become?roles=reader")))
+    assertEq(app.handle(browser("/account", reader)).text, "the account of bob")
+    assertEq(app.handle(browser("/", reader)).text, "open to bob")
+    assertEq(app.handle(browser("/keep/all", reader)).status, 403)
+    let keeper = cookieOf(app.handle(browser("/become?roles=reader+keeper")))
+    assertEq(app.handle(browser("/keep/all", keeper)).text, "kept")
+    assertEq(app.handle(browser("/keep/all")).status, 303)
+    let who = signIn.user(browser("/", keeper)) ?? → fail("nobody")
+    assertEq("{who.subject} {who.name} {who.roles.join("+")} {who.has("keeper")} {who.has("admin")}", "id-7 bob reader+keeper true false")
+
+@test
+fn anAccessTokenOfTheProviderSignsARequestIn()
+    let (app, signIn) = guarded(ISSUER)
+    assertEq(app.handle(bearing("/account", ALICE)).text, "the account of alice")
+    let who = signIn.user(bearing("/", ALICE)) ?? → fail("nobody")
+    assertEq("{who.subject} {who.email} {who.roles.join("+")}", "3f1c-alice alice@example.com reader")
+    assertEq(app.handle(bearing("/keep/all", ALICE)).status, 403)
+    // Changed, no token at all, said the Basic way, of another provider, for another audience.
+    assertEq(app.handle(bearing("/account", ALICE.slice(0, ALICE.length - 2) + "xx")).status, 401)
+    assertEq(app.handle(bearing("/account", "abc")).status, 401)
+    assertEq(app.handle(Request.of("GET", "/account", headers: ["Authorization": "Basic {ALICE}"])).status, 401)
+    let (other, otherSignIn) = guarded("https://id.example.com/realms/other")
+    assertEq(other.handle(bearing("/account", ALICE)).status, 401)
+    signIn.audience = "tracer"
+    assertEq(app.handle(bearing("/account", ALICE)).status, 401)
+    signIn.audience = "pdftext"
+    assertEq(app.handle(bearing("/account", ALICE)).status, 200)
+
+@test
+fn leavingToSignInRemembersWhatToComeBackWith()
+    let (app, signIn) = guarded(ISSUER)
+    let left = app.handle(browser("/login?back=/account"))
+    assertEq(left.status, 302)
+    let to = Url.parse(left.header("Location") ?? "")!.params
+    assertEq(to["redirect_uri"] ?? "", "http://localhost:8080/login/callback")
+    assertEq(to["client_id"] ?? "", "pdftext")
+    let cookie = cookieOf(left)
+    let kept = app.handle(browser("/peek?name=signin", cookie)).text.split(" ")
+    assertEq(kept.length, 3)
+    assertEq(kept[0], to["state"] ?? "")
+    assertEq(kept[1], to["nonce"] ?? "")
+    assertEq(challenge(kept[2]), to["code_challenge"] ?? "")
+    assertEq(app.handle(browser("/peek?name=signin.back", cookie)).text, "/account")
+    // Never to an address elsewhere.
+    for elsewhere in ["//evil.example", "https://evil.example/", "/\\evil.example", "evil"]
+        let away = cookieOf(app.handle(browser("/login?{Query.of(["back": elsewhere])}")))
+        assertEq(app.handle(browser("/peek?name=signin.back", away)).text, "/")
+    // Where the site is said to be, that is where the provider sends back to.
+    signIn.base = "https://pdftext.example.com"
+    assertEq(Url.parse(app.handle(browser("/login")).header("Location") ?? "")!.params["redirect_uri"] ?? "", "https://pdftext.example.com/login/callback")
+
+@test
+fn comingBackIsTakenOnlyAsTheAnswerToWhatThisBrowserBegan()
+    let stand = Stand()
+    let server = stand.start()
+    defer server.stop()
+    let (app, signIn) = guarded(stand.issuer)
+    let left = app.handle(browser("/login"))
+    let cookie = cookieOf(left)
+    let state = Url.parse(left.header("Location") ?? "")!.params["state"] ?? ""
+    // No sign-in begun, another state, the provider's refusal, no code.
+    assertEq(app.handle(browser("/login/callback?code=the-code&state={state}")).status, 400)
+    assertEq(app.handle(browser("/login/callback?code=the-code&state=another", cookie)).status, 400)
+    let refused = app.handle(browser("/login/callback?error=access_denied&error_description=No+thanks&state={state}", cookie))
+    assertEq(refused.status, 401)
+    assertTrue(refused.text.contains("No thanks"))
+    assertEq(app.handle(browser("/login/callback?state={state}", cookie)).status, 400)
+    // The right state: the code goes to the provider, which knows it or not; its ID token here is another provider's.
+    assertEq(app.handle(browser("/login/callback?code=another-code&state={state}", cookie)).status, 401)
+    let back = app.handle(browser("/login/callback?code=the-code&state={state}", cookie))
+    assertEq(back.status, 401)
+    assertEq(stand.asked.length, 2)
+    assertEq(stand.asked[1], "pdftext s3cret authorization_code http://localhost:8080/login/callback 43")
+    // What was kept for the sign-in is gone after one answer, whatever it was.
+    assertEq(app.handle(browser("/peek?name=signin", cookieOf(back))).text, "none")
+    assertEq(app.handle(browser("/account", cookieOf(back))).status, 303)
+
+@test
+fn signingOutEndsTheSessionHereAndThenTheProviders()
+    let (app, signIn) = guarded(ISSUER)
+    let cookie = cookieOf(app.handle(browser("/become?roles=reader")))
+    assertEq(app.handle(browser("/logout", cookie)).status, 405)
+    let out = app.handle(Request.of("POST", "/logout", headers: ["Cookie": cookie, "Host": "localhost:8080"]))
+    assertEq(out.status, 303)
+    assertEq(out.header("Location") ?? "", ISSUER + "/logout?client_id=pdftext&post_logout_redirect_uri=http%3A%2F%2Flocalhost%3A8080%2F")
+    assertEq(app.handle(browser("/", cookieOf(out))).text, "open to anyone")

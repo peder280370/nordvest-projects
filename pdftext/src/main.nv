@@ -66,7 +66,7 @@ fn run(doc: Pdf, options: Options)
 
 /** `--serve`: the program as a web site, until it is stopped. */
 fn serve(settings: Settings)
-    match site(settings.text("server.templates"), settings.flag("server.reload"))
+    match site(settings.text("server.templates"), settings.flag("server.reload"), settings)
         Ok(app): listen(app, settings)
         Err(e): fail("{e}", 1)
 

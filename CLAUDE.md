@@ -82,7 +82,10 @@ What is in each:
   of panics, a log, and `serve(settings)`).
   It has sessions on a signed cookie (`app.session(req)`) and refuses requests from other sites
   that would change something, and answers over https with a certificate (`app.secure`).
-  Signing in with an identity provider is not there yet.
+  Who may ask is in modules of their own under `src/auth/`: `web.auth.basic`, `web.auth.signin`
+  (the routes and guards of signing in with an identity provider) and `web.auth.oauth` (the protocol,
+  which must not import `web`: it is to be able to move into the library). A whole sign-in is tried
+  by `pdftext/tests/signin.sh` against the Keycloak of `pdftext/docker-compose.yml`.
 - **pdftext**: `options` (the command line), `main`, and for `--serve` `site` (the routes and
   handlers, on an `App`) with its pages in `templates/*.html` and what they name (stylesheet, picture)
   in `static/`, both found from the working directory and then beside the built program. A page is changed there, never in a string.

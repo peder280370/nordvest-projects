@@ -1,0 +1,17 @@
+# A Keycloak to sign in against while developing: docker compose up -d, then http://localhost:8180
+# (the console: admin / admin). It keeps nothing: its database is in the memory of its own process, and
+# the realm "pdftext" of keycloak/pdftext-realm.json is read at each start, with its client and two users.
+# For development only: every password here is written in this repository.
+services:
+  keycloak:
+    image: quay.io/keycloak/keycloak:26.7
+    command: start-dev --import-realm
+    environment:
+      KC_DB: dev-mem
+      KC_BOOTSTRAP_ADMIN_USERNAME: admin
+      KC_BOOTSTRAP_ADMIN_PASSWORD: admin
+      KC_HEALTH_ENABLED: "true"
+    ports:
+      - "127.0.0.1:8180:8080"
+    volumes:
+      - ./keycloak:/opt/keycloak/data/import:ro

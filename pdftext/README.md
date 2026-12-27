@@ -45,10 +45,33 @@ With a certificate it answers over https:
 ./pdftext --serve --server.certificate site.crt --server.key site.key
 ```
 
+With an identity provider (OpenID Connect) it reads a file only for one who is signed in, in the
+browser or by a script that sends an access token of the provider:
+
+```
+./pdftext --serve --oauth.issuer http://localhost:8180/realms/pdftext --oauth.secret pdftext-development-secret
+curl -H "Authorization: Bearer $TOKEN" -F document=@paper.pdf http://localhost:8080/api/text
+```
+
+`--oauth.client` is the name the program is registered under there (`pdftext` unless given),
+`--server.url` where the site is reached when that is not what the browser's request says, and
+`--oauth.trust` a file of authorities for a provider with a certificate of one's own making.
+There is a Keycloak to develop against:
+
+```
+docker compose up -d    # http://localhost:8180, console admin / admin; docker compose down ends it
+```
+
+It keeps nothing between starts: each time it reads the realm `pdftext` of
+[`keycloak/pdftext-realm.json`](keycloak/pdftext-realm.json), with the client `pdftext` (secret
+`pdftext-development-secret`, coming back to ports 8080, 8443 and 18080 of localhost) and the users
+`alice` (role `reader`) and `bob` (`reader` and `keeper`), whose passwords are their names.
+
 It exits with 0 when the text was printed, 1 when the file could not be read, and 2 when the
 command line was wrong. What it can and cannot read is what [`pdf`](../pdf) can.
 
 ```
 nv test                 # option parsing, and the site asked without a server
 tests/run.sh            # builds the program, runs it on tests/files/printed.pdf, and serves it to curl
+tests/signin.sh         # signs in through the Keycloak, as a browser and as a script (needs Docker; not part of run.sh)
 ```

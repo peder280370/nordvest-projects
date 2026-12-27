@@ -100,3 +100,11 @@ fn aFormOnAnotherSiteCannotSendAFile()
     let request = sending("/text", "tests/files/printed.pdf", true)
     request.headers.set("Sec-Fetch-Site", "cross-site")
     assertEq(quiet().handle(request).status, 403)
+
+@test
+fn withoutAProviderTheSiteIsOpenAndHasNoSignIn()
+    let app = quiet()
+    let page = app.handle(Request.of("GET", "/")).text
+    assertTrue(¬page.contains("/login") ∧ ¬page.contains("Signed in") ∧ ¬page.contains("Bearer"))
+    assertEq(app.handle(Request.of("GET", "/login")).status, 404)
+

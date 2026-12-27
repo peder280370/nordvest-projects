@@ -39,3 +39,22 @@ fn servingTakesNoFile()
     assertEq(o.settings!.int("server.port"), 9090)
     assertEq(Options.parse(["--serve", "a.pdf"]).problem ?? "", "--serve takes no file: the page it serves asks for one")
     assertTrue(¬Options.parse(["a.pdf"]).serve)
+
+@test
+fn aCertificateAndItsKey()
+    let o = Options.parse(["--serve", "--server.certificate", "site.crt", "--server.key=site.key"])
+    assertTrue(o.serve ∧ o.problem == nil)
+    assertEq(o.settings!.text("server.certificate"), "site.crt")
+    assertEq(o.settings!.text("server.key"), "site.key")
+    assertEq(Options.parse(["--serve"]).settings!.text("server.certificate"), "")
+
+@test
+fn anIdentityProvider()
+    let o = Options.parse(["--serve", "--oauth.issuer", "http://localhost:8180/realms/pdftext", "--oauth.secret=s", "--server.url", "https://pdftext.example.com"])
+    assertTrue(o.serve ∧ o.problem == nil)
+    assertEq(o.settings!.text("oauth.issuer"), "http://localhost:8180/realms/pdftext")
+    assertEq(o.settings!.text("oauth.client"), "pdftext")
+    assertEq(o.settings!.text("oauth.secret"), "s")
+    assertEq(o.settings!.text("server.url"), "https://pdftext.example.com")
+    assertEq(Options.parse(["--serve"]).settings!.text("oauth.issuer"), "")
+

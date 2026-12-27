@@ -1,5 +1,9 @@
 {{ extends "layout.html" }}
 {{ block body }}
+{{ if user }}
+<form class="who" method="post" action="/logout">Signed in as {{ user.name }} <button>Sign out</button></form>
+{{ end }}
+{{ if open }}
 <p>Choose a PDF file to see the text of its pages.</p>
 {{ if problem }}
 <p class="problem">{{ problem }}</p>
@@ -11,6 +15,10 @@
 {{ if recent }}
 <p class="about">Read here before: {{ recent.join(", ") }}</p>
 {{ end }}
+{{ else }}
+<p>Sign in to see the text of the pages of a PDF file.</p>
+<p><a class="button" href="/login">Sign in</a></p>
+{{ end }}
 <p class="about">The file is read and forgotten: nothing is kept but its name, in a cookie of this browser.
-From a script: <code>curl -F document=@paper.pdf {{ origin }}/api/text</code></p>
+From a script: <code>curl {{ if signIn }}-H "Authorization: Bearer $TOKEN" {{ end }}-F document=@paper.pdf {{ origin }}/api/text</code></p>
 {{ end }}

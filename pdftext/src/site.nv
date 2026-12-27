@@ -2,6 +2,7 @@
  * pdftext in a browser: a page that takes a PDF file and shows the text of its pages.
  *
  *     let app = site("templates", false)?     the routes and the pages, ready to serve
+ *     site("templates", false, settings)?     the same, with sign-in where the settings name a provider (`oauth.issuer`)
  *     app.serve(settings)?                    listens where `server.host` and `server.port` say
  *     app.handle(Request.of("GET", "/"))      or one answer, for a test
  *
@@ -9,12 +10,17 @@
  *     POST /text        the file of the form's field `document`, as a page
  *     POST /api/text    the same file, as JSON: name, version, pageCount, title, author, pages
  *     GET  /static/…    the files of `static/`, which the pages name: the stylesheet and the picture
+ *     GET  /login, GET /login/callback, POST /logout    with sign-in only: `web.auth.signin`
+ *
+ * With sign-in, a file is read only for one who is signed in: in the browser, or by a script that
+ * sends an access token of the provider (`Authorization: Bearer …`). Without, the site is open to all.
  *
  * The pages are the files of `templates/`, written in the templates of `std.template`:
  *
  *     layout.html   what every page stands in
  *     index.html    the form that takes a file; `problem` is what was wrong with the last one, `origin` where the
- *                   site is, `recent` the names of the files this browser sent before
+ *                   site is, `recent` the names of the files this browser sent before, `signIn` whether the site
+ *                   has sign-in, `user` who is signed in (`user.name`), and `open` whether a file may be sent
  *     text.html     what a file holds: `name`, `version`, `pageCount`, `title`, `author` and `pages`
  *     error.html    an answer that went wrong: `status`, `message`, `path`
  *
@@ -24,7 +30,9 @@
 
 import pdf
 import web
+import web.auth.signin
 import std.http
+import std.toml
 import std.value
 
 /** The largest file the site takes, in bytes. */
@@ -52,6 +60,17 @@ fn uploaded(req: Request) → Result<Value>
 
 /** The handlers of the site. They need the application for its pages. */
 class Site(app: App)
+    /** Sign-in, where the site has it. */
+    var signIn: SignIn? = nil
+
+    /** A handler for those who may send a file: everyone, or with sign-in those who are signed in. */
+    fn guarded(handler: Handler) → Handler
+        → signIn ?▷ _.required(handler) ?? handler
+
+    /** Who is signed in, as a page is given it; `Nil` for nobody. */
+    fn user(req: Request) → Value
+        → signIn ?▷ _.user(req) ?▷ _.toValue() ?? Nil
+
     /** The names of the files this browser sent before, the latest first: its session holds them, and no file. */
     fn recent(req: Request) → [str]
         → [name for name in (app.session(req)["recent"] ?? "").split("\n") if name ≠ ""]
@@ -59,7 +78,9 @@ class Site(app: App)
     fn form(req: Request, problem: str, status: int) → Response
         let names = List([Str(name) for name in recent(req)])
         let origin = Str("http://{req.header("Host") ?? "localhost:8080"}")
-        → app.page("index.html", Map(["origin": origin, "problem": Str(problem), "recent": names]), status)
+        let who = user(req)
+        let open = Bool(signIn == nil ∨ ¬who.isNil())
+        → app.page("index.html", Map(["origin": origin, "problem": Str(problem), "recent": names, "signIn": Bool(signIn ≠ nil), "user": who, "open": open]), status)
 
     fn index(req: Request) → Response
         → form(req, "", 200)
@@ -85,17 +106,22 @@ class Site(app: App)
  * `templates`, which is looked for from where the program is run and then beside the program,
  * as `static` is, whose files the pages name.
  * With `reload` they are read again for every page, so that a change shows without a restart.
+ * With `settings` that name an identity provider (`oauth.issuer`, `oauth.client`, `oauth.secret`),
+ * the site has sign-in, and reads a file only for one who is signed in.
  *
  * Err: the directory is in neither place, or one of its files is not a template; the message says which.
+ *     With sign-in: the provider cannot be reached, or is not the one named.
  */
-pub fn site(templates: str, reload: bool) → Result<App>
+pub fn site(templates: str, reload: bool, settings: Settings? = nil) → Result<App>
     let app = App("pdftext")
     app.maxBody = LARGEST
     app.reload = reload
     app.templatesFrom(templates)?
     app.files("/static", "static")
     let pages = Site(app)
+    if let given = settings
+        pages.signIn = SignIn.configured(app, given)?
     app.get("/", pages.index)
-    app.post("/text", pages.text)
-    app.post("/api/text", pages.api)
+    app.post("/text", pages.guarded(pages.text))
+    app.post("/api/text", pages.guarded(pages.api))
     → Ok(app)

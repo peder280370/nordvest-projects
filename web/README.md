@@ -35,12 +35,40 @@ The protocol, the router and the types are the standard library's: a handler is 
 | Settings | `app.serve(settings)` listens where the options `server.host` and `server.port` of a `Settings` say, and signs sessions with `server.secret`, so a file, the environment and the command line set them. |
 | Tests | `app.handle(Request.of("GET", "/"))` is the answer the server would give, without a server. |
 
-Not here yet: signing in with an identity provider (OAuth). A session is signed and not encrypted,
-and holds some 4000 bytes at most.
+A session is signed and not encrypted, and holds some 4000 bytes at most.
+
+## Who may ask
+
+Three modules, which a site that does not import them does not carry:
+
+| Module | What it gives |
+|---|---|
+| `web.auth.basic` | A name and a password that the browser itself asks for (HTTP Basic): `admin.use(basic("the back office", users(["ada": "a long password"])))` on a group of routes, and `req.value(USER)` in a handler. For a back office and for `curl -u`; only over https. |
+| `web.auth.signin` | Signing in with an identity provider (OpenID Connect, the code flow with PKCE). `SignIn.on(app, client)` adds `GET /login`, `GET /login/callback` and `POST /logout`; `signIn.required(handler)` is a handler for those who are signed in (a browser is sent to sign in and comes back, a script is told 401); `signIn.role("keeper")` is middleware for a group; `signIn.user(req)` is who asks: `name`, `email`, `roles`. A request with an access token of the provider (`Authorization: Bearer …`) is signed in by it. `SignIn.configured(app, settings)` reads `oauth.issuer`, `oauth.client`, `oauth.secret`, `oauth.scopes`, `oauth.trust` and `server.url`. |
+| `web.auth.oauth` | The protocol under it, which knows nothing of an application: `Provider.discover(issuer)` reads a provider's configuration and keys, and `Client(provider, id, secret)` has `signInUrl`, `exchange`, `identity`, `access`, `refresh` and `signOutUrl`. Tokens are checked with `std.jwt`. |
+
+```
+let provider = Provider.discover("https://id.example.com/realms/demo")?
+let signIn = SignIn.on(app, Client(provider, "notes", secret))
+app.get("/account", signIn.required(account))
+```
+
+Who signed in is kept in the session: the provider's name for the user, the name to show, the address
+and the roles. The tokens are not kept, so a role that is taken away at the provider is gone here
+when the user signs in next, and no sooner. Roles are read where a Keycloak puts those of a realm
+(`realm_access.roles`); `signIn.rolesAt` names another place. Tokens signed with RS256 only.
+
+A browser that is signed in costs a keyed hash for each request, since it is the session cookie that
+is checked. A request with an access token costs the check of a signature, some milliseconds, so a
+token that held is taken again for a minute without it (`provider.cacheSeconds`), and never beyond
+its own end. The provider's keys are fetched again every ten minutes (`provider.keysSeconds`), which
+is how long a key it has withdrawn is still trusted. Each program remembers for itself: there is
+nothing shared between several servers.
 
 ```
 nv check
 nv test                 # tests/app_test.nv: pages, files, error pages, a panic, sessions, other sites, https, a site served and stopped
+                        # tests/auth_test.nv: Basic, a provider played by the test, the sign-in routes and guards, access tokens
 ```
 
 [`pdftext --serve`](../pdftext) is a site written with it.

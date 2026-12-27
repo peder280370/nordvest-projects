@@ -1,0 +1,43 @@
+/**
+ * web.auth.basic: a name and a password asked for by the browser itself (HTTP Basic, RFC 7617).
+ *
+ *     let admin = app.group("/admin")
+ *     admin.use(basic("the back office", users(["ada": "a long password"])))
+ *     admin.get("/", req → Response.text("hello, {req.value(USER) ?? ""}"))
+ *
+ * The browser shows its own box, keeps what was typed for as long as it is open, and sends it with
+ * every request: there is no page to sign in on, no session and no signing out. That fits a back
+ * office, a staging site and a program that asks with `curl -u`; a site for the public signs in
+ * otherwise (`web.auth.signin`). The password travels readable with each request, so only over https.
+ */
+
+import std.crypto
+import std.http
+
+/** The name under which the middleware leaves who asked: `req.value(USER)`. */
+pub let USER = "user"
+
+/**
+ * A check of names and passwords against a table, for `basic`. Every password of the table is compared,
+ * each in a time that does not depend on what was sent, so that the time tells neither whether the name
+ * is one of them nor how much of a password was right.
+ */
+pub fn users(passwords: [str: str]) → (str, str) → bool
+    → (name, password) → [n for n in passwords.keys() if Secret.same(n, name) ∧ Secret.same(passwords[n] ?? "", password)].length > 0
+
+/**
+ * Middleware that lets a request through only with a name and a password that `allowed` accepts, and
+ * answers 401 otherwise, which has a browser ask for them; `realm` is what the browser says it is asking
+ * for. The name is left on the request under `USER`. `allowed` is `users([…])`, or a function of one's
+ * own that looks them up; let it compare with `Secret.same`.
+ */
+pub fn basic(realm: str, allowed: (str, str) → bool) → Middleware
+    let ask = "Basic realm=\"{realm.replace("\"", "'")}\", charset=\"UTF-8\""
+    → next → request → answered(next, request, ask, allowed)
+
+fn answered(next: Handler, request: Request, ask: str, allowed: (str, str) → bool) → Response
+    let (name, password) = request.basicAuth() ?? → Response.error(401, "a name and a password are needed").with("WWW-Authenticate", ask)
+    if ¬allowed(name, password)
+        → Response.error(401, "that name and password are not known here").with("WWW-Authenticate", ask)
+    request.keep(USER, name)
+    → next(request)
