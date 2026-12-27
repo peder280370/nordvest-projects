@@ -31,7 +31,8 @@ nv run -- some.pdf        # build and run: the text of the file
 nv build                  # writes ./pdftext
 ```
 
-In any of the three:
+`tracer` is the other program (`nv build --release`, then `./tracer`; its
+[README](tracer) shows the pictures). In any of the four:
 
 ```
 nv check                  # compile errors, without building
@@ -55,18 +56,20 @@ depend on one from git:
 nv pkg add pdf --git https://github.com/peder280370/nordvest-projects --dir pdf
 ```
 
-That writes `pdf = { git = "…", version = "0.1.0", dir = "pdf" }` into `nv.pkg`, fetches it
+That writes `pdf = { git = "…", version = "0.2.0", dir = "pdf" }` into `nv.pkg`, fetches it
 (and `flate`, which it needs) and writes `nv.lock`, the list of what the build holds. The
 projects depend on each other the same way.
 
 ## What they are for
 
-- **A test of the toolchain.** Everything here is built with the released `nv`, not from inside
-  the compiler's checkout.
-- **A source of findings.** Errors and gaps met while writing these projects are recorded in the
-  compiler's [plan](https://github.com/peder280370/nordvest-lang/blob/main/docs/PLAN.txt)
-  (section 7), and many have already been fixed there.
-- **Evidence for the language's design.** Once the projects are complete their code is to be
-  read for what the language makes easy and what it makes clumsy, before anything is added to it.
+- **A test of the toolchain.** Everything here is built with an installed `nv`, as packages of
+  their own, and not from inside the compiler's checkout.
+- **A source of findings.** Errors and gaps met while writing these projects were fixed in the
+  compiler, or are listed among the known limits of its
+  [status](https://github.com/peder280370/nordvest-lang/blob/main/docs/status.md).
+- **Evidence for the language's design.** Their code was read for what the language makes easy
+  and what it makes clumsy, and comprehensions that build maps, lazy sequences and `??` with a
+  way out came of it
+  ([the decision record](https://github.com/peder280370/nordvest-lang/blob/main/docs/decisions/ADR-012-language-choices.md)).
 
 Each project's own README says what it covers and what it leaves out.

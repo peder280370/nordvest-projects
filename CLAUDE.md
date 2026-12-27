@@ -18,8 +18,9 @@ working code.
 | `tracer` | program | renders scenes on the graphics processor as PNG pictures | `flate` |
 
 The compiler's checkout is expected beside this one, at `../nordvest-lang`. Its `CLAUDE.md` has
-the language reference and its `docs/PLAN.txt` the plan; `nv guide` prints a short reference to
-the language as it runs.
+the language reference, its `docs/status.md` what runs and the known limits, and its
+`docs/roadmap.md` what is still to be built; `nv guide` prints a short reference to the language
+as it runs.
 
 ## Commands
 
@@ -29,17 +30,19 @@ the language as it runs.
 nv check                  # compile errors in every file, without building
 nv test                   # tests/*.nv, and the example clauses in src/
 nv test tests/x_test.nv   # one test file
-nv run -- args            # pdftext only: build and run the entry
-nv build                  # pdftext only: writes ./pdftext
+nv run -- args            # pdftext and tracer: build and run the entry
+nv build                  # pdftext and tracer: writes ./pdftext or ./tracer (tracer: --release)
 nv prove src/adler.nv     # Lean proves the contracts of the pure functions (needs elan)
 nv fmt src/x.nv --check   # see "Conventions" before formatting anything
 nv explain <code>         # what an error code means
 nv api <module | symbol>  # the standard library
+nv example <words>        # a program known to run for a feature
 pdftext/tests/run.sh      # builds pdftext and runs it on a real PDF file
 ```
 
 After a change, run `nv check` and `nv test` in the project and in the projects that depend on
-it (`flate` → `pdf` → `pdftext`), then `pdftext/tests/run.sh`. The proofs that must keep going
+it (`flate` → `pdf` → `pdftext`, and `flate` → `tracer`), then `pdftext/tests/run.sh`. Run
+`tracer`'s tests with `NV_GPU=off` as well. The proofs that must keep going
 through: `flate/src/adler.nv`, `pdf/src/parser.nv`, `pdf/src/filters.nv`.
 
 If `nv` here is a link to the compiler's checkout, it runs that checkout's JAR: after a change
@@ -90,20 +93,23 @@ What is in each:
 - **Flat code.** No function nests more than three constructs deep. Use an early `return` or
   `continue`, `??` on a nullable or a `Result`, `match` on strings and number ranges, and small
   named functions or a small class that holds a loop's state. Where a loop only selects, tests
-  or sums, write a comprehension, `∈` / `∉`, `∀` / `∃` / `∑` or `reduce`.
+  or sums, write a comprehension (also one that builds a map, `[k: v for …]`), `∈` / `∉`,
+  `∀` / `∃` / `∑` or `reduce`. A value that may be missing is dealt with where it is taken:
+  `x ?? → v`, `a ?▷ f(_)`; a function gives `int?` and not -1. A function that produces
+  elements one at a time is a `Sequence<T>` with `yield`.
 - **Do not add to the language to make this code nicer.** Where Nordvest lacks something, write
   the code with what exists and record the gap (see below). Proposals wait for a decision.
 - **A mistake while writing Nordvest is a finding.** If a program fails to compile or runs wrongly
   because the language or library was guessed wrong, fix the program, then ask what would have
   stopped it: a better error, a name the library should accept, a line in `nv guide`. Fixes to
-  diagnostics belong in `../nordvest-lang`; anything not fixed at once goes into section 7 of
-  its `docs/PLAN.txt`.
+  diagnostics belong in `../nordvest-lang`; anything not fixed at once goes under "Open
+  findings" in its `docs/roadmap.md`.
 - **Every public declaration has a doc comment**, and each file opens with one that says what
   the file is and shows how it is used.
 - **Tests and proofs go with the code.** A new function gets a test or an `example` clause; a
   pure function with an arithmetic contract is worth an `ensures` that `nv prove` can prove.
 - **Do not run `nv fmt` over these files** for now: it changes more of the layout than it
-  should (the compiler's plan, finding F13).
+  should (the known limits of the compiler's `docs/status.md`).
 - **Scope stays small.** Quality of text extraction is not the goal; say in the project's
   README what is read and what is not, and keep that list true.
 - Generated files stay out of git: `.nv-cache/`, built binaries, `.ll` and `.lean` files.
@@ -116,12 +122,14 @@ What is in each:
 - A bare `→` is not a statement; a function without a result leaves with `return`.
 - Several values in one match arm are joined by `|`: `"Td" | "TD":`.
 - `then` and `else` are reserved, also as method names.
-- A method named as a top-level function hides that function inside its class.
 - `xs.pop()` gives the element, not a nullable; test the length first.
 - `e` is a constant unless a variable, field or global of that name is in scope.
-- A `pure fn` cannot read a top-level `let`.
-- Arrays have no method that appends another array: `a = a + b`, or a loop of `push`.
-- `nv prove` leaves out a function that shifts bits.
+- A `pure fn` reads a top-level `let` array only while the whole program reads it in place
+  (`T[i]`, `x ∈ T`, `for x in T`); passed to a function it is no longer a constant.
+- `a = a + b` copies all of `a`; `a.pushAll(b)` appends.
+- A function's body goes on the line below its `fn` line, and so does the body of an `if`.
+- `nv prove` leaves out a function that shifts bits, and one written with a comprehension, a
+  sequence or `?▷`.
 
 ## Known limits
 
@@ -132,5 +140,5 @@ What is in each:
   directory beside it in place of the tag, so work on `flate` shows in `pdf` at once. `nv test
   --released` builds with the tags, as a machine with one project checked out would. A release
   is a new `version` in the project's `nv.pkg` and that tag on the commit; a project that needs
-  it then raises the version on its line and runs `nv pkg install`. None states a
-  `license` yet.
+  it then raises the version on its line and runs `nv pkg install`. `flate` and `pdf` are at
+  0.2.0 and tagged; `tracer` has no tag yet. None states a `license` yet.
