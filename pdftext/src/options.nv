@@ -22,7 +22,7 @@ pub class Options(pub path: str, pub page: int, pub marks: bool, pub info: bool,
                 info = true
             else if a == "--page"
                 // The number is the next argument.
-                page = rest.next() ?|> _.toInt() ?? 0
+                page = rest.next() ?▷ _.toInt() ?? 0
             else if a.startsWith("--")
                 problem = "there is no option {a}"
             else if path ≠ ""

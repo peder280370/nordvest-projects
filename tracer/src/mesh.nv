@@ -40,15 +40,15 @@ fn counted(list: [Vec3], n: int) → Vec3?
 /** The corner a face of an OBJ file names: `7`, `7/2`, `7//3` or `7/2/3`, the third being its normal. */
 fn corner(word: str, points: [Vec3], normals: [Vec3]) → Corner?
     let parts = word.split("/")
-    let at = parts[0].toInt() ?|> counted(points, _) ?? → nil
-    let normal = parts.get(2) ?|> _.toInt() ?|> counted(normals, _) ?? Vec3(0.0, 0.0, 0.0)
+    let at = parts[0].toInt() ?▷ counted(points, _) ?? → nil
+    let normal = parts.get(2) ?▷ _.toInt() ?▷ counted(normals, _) ?? Vec3(0.0, 0.0, 0.0)
     → Corner(at, normal)
 
 /** The three numbers after the `v` of a line. */
 fn pointOf(words: [str]) → Vec3?
-    let x = words.get(1) ?|> _.toFloat() ?? → nil
-    let y = words.get(2) ?|> _.toFloat() ?? → nil
-    let z = words.get(3) ?|> _.toFloat() ?? → nil
+    let x = words.get(1) ?▷ _.toFloat() ?? → nil
+    let y = words.get(2) ?▷ _.toFloat() ?? → nil
+    let z = words.get(3) ?▷ _.toFloat() ?? → nil
     → Vec3(x, y, z)
 
 /** The least and the most of each of x, y and z over the corners. */

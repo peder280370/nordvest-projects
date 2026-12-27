@@ -156,7 +156,7 @@ pub class Font(map: CMap, pub wide: bool, widths: [int: float], defaultWidth: fl
         // A composite font (Type0) has codes of two bytes, and keeps its widths in the font below it.
         if nameOf(doc.get(font, "Subtype")) ≠ "Type0"
             → Font(map, false, simpleWidths(doc, font), 500.0)
-        let descendant = itemsOf(doc.get(font, "DescendantFonts")).first() ?|> doc.resolve(_) ?? PdfNull
+        let descendant = itemsOf(doc.get(font, "DescendantFonts")).first() ?▷ doc.resolve(_) ?? PdfNull
         → Font(map, true, cidWidths(doc, itemsOf(doc.get(descendant, "W"))), numberOf(doc.get(descendant, "DW")) ?? 1000.0)
 
     /** A font that says nothing: each byte is a character of WinAnsiEncoding, half as wide as the font is high. */

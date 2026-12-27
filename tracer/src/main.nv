@@ -33,7 +33,7 @@ fn fail(message: str, status: int)
 fn chosen(options: Options) → Result<Scene>
     if let path = options.model
         → Ok(modelScene(Mesh.readObj(path)?))
-    → sceneNamed(options.scene) ?|> Ok(_) ?? Err("there is no scene {options.scene}: try --list")
+    → sceneNamed(options.scene) ?▷ Ok(_) ?? Err("there is no scene {options.scene}: try --list")
 
 /** The scene the options ask for, under the sky they name. */
 fn sceneOf(options: Options) → Result<Scene>

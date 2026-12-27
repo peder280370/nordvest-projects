@@ -266,7 +266,7 @@ pub class PdfParser(data: [int])
         var entries: [str: PdfObject] = [:]
         position += 2
         while ¬closes(62)
-            let key = next() ?|> nameOf(_)
+            let key = next() ?▷ nameOf(_)
             let value = next()
             if key ≠ nil ∧ value ≠ nil
                 entries[key] = value

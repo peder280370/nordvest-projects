@@ -135,6 +135,6 @@ pub fn decoded(entries: [str: PdfObject], data: [int], resolve: (PdfObject) → 
     let parms = resolve(entries["DecodeParms"] ?? PdfNull)
     var out = data
     for (i, name) in names.enumerate() if name ≠ ""
-        let mine = itemsOf(parms).get(i) ?|> resolve(_) ?? parms
+        let mine = itemsOf(parms).get(i) ?▷ resolve(_) ?? parms
         out = unfiltered(name, out, mine, resolve)?
     → Ok(out)

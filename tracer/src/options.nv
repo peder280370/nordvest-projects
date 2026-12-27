@@ -55,7 +55,7 @@ pub class Options(pub scene: str, pub width: int, pub height: int, pub samples: 
                     if sky == nil
                         problem = "--sky takes a PNG file"
                 "--samples":
-                    samples = rest.next() ?|> _.toInt() ?? 0
+                    samples = rest.next() ?▷ _.toInt() ?? 0
                     if samples < 1
                         problem = "--samples takes a number of paths, 1 or more"
                 "--size":
@@ -65,7 +65,7 @@ pub class Options(pub scene: str, pub width: int, pub height: int, pub samples: 
                     if width < 1
                         problem = "--size takes a width and a height, as in 1280x720"
                 "--exposure":
-                    exposure = rest.next() ?|> _.toFloat() ?? 0.0
+                    exposure = rest.next() ?▷ _.toFloat() ?? 0.0
                     if exposure ≤ 0.0
                         problem = "--exposure takes a number above 0"
                 "-o" | "--output": output = rest.next() ?? ""
@@ -77,7 +77,7 @@ pub class Options(pub scene: str, pub width: int, pub height: int, pub samples: 
                     else
                         scene = a
         if scene == ""
-            scene = model ?|> stem(_) ?? "spheres"
+            scene = model ?▷ stem(_) ?? "spheres"
         if output == ""
             output = "{scene}.png"
         let options = Options(scene, width, height, samples, output, exposure, list, problem)

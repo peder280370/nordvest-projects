@@ -177,8 +177,8 @@ pub class Document(objects: [int: PdfObject], trailer: [str: PdfObject], pub ver
         var found: [(int, PdfObject)] = []
         for k in [0, count[
             // Both are read before either is judged, so that a bad pair does not shift the pairs after it.
-            let number = head.next() ?|> intOf(_) ?? -1
-            let offset = head.next() ?|> intOf(_) ?? -1
+            let number = head.next() ?▷ intOf(_) ?? -1
+            let offset = head.next() ?▷ intOf(_) ?? -1
             if number < 0 ∨ offset < 0 ∨ first + offset ≥ bytes.length
                 continue
             found.push((number, PdfParser.at(bytes, first + offset).next() ?? continue))
