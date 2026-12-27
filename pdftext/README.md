@@ -56,6 +56,12 @@ curl -H "Authorization: Bearer $TOKEN" -F document=@paper.pdf http://localhost:8
 `--oauth.client` is the name the program is registered under there (`pdftext` unless given),
 `--server.url` where the site is reached when that is not what the browser's request says, and
 `--oauth.trust` a file of authorities for a provider with a certificate of one's own making.
+With `--oauth.introspect` the provider is asked about each access token that a script sends, so
+that one it has withdrawn is refused before it runs out. A Keycloak answers that question only for
+a token that names the program among those it is for (`aud`), which a mapper on the client sees to
+(`keycloak/pdftext-realm.json` has it); without one it says of every token that it does not stand. One who signed in with the browser is
+asked about again at the provider every few minutes, when the access token runs out: roles that
+changed there change here, and one who signed out there is signed out here.
 There is a Keycloak to develop against:
 
 ```

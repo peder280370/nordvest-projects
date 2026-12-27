@@ -22,7 +22,7 @@ fi
 for _ in $(seq 1 60); do curl -s -o /dev/null -f "$REALM/.well-known/openid-configuration" && break; sleep 1; done
 
 nv build -o pdftext.bin > /dev/null 2>&1 || { echo "FAIL pdftext does not build"; exit 1; }
-./pdftext.bin --serve --server.port 18080 --oauth.issuer "$REALM" --oauth.secret pdftext-development-secret > "$LOG" 2>&1 &
+./pdftext.bin --serve --server.port 18080 --oauth.issuer "$REALM" --oauth.secret pdftext-development-secret --oauth.introspect > "$LOG" 2>&1 &
 SERVER=$!
 for _ in $(seq 1 20); do curl -s -o /dev/null "$SITE/" && break; sleep 0.2; done
 rm -f "$JAR"
@@ -55,6 +55,15 @@ check "a wrong password"                "1" "$(browse "$SITE/" | grep -c 'href="
 TOKEN=$(curl -s -d grant_type=password -d client_id=pdftext -d client_secret=pdftext-development-secret -d username=bob -d password=bob "$REALM/protocol/openid-connect/token" | sed 's/.*"access_token":"\([^"]*\)".*/\1/')
 check "a file with bob's token"         '{"name":"printed.pdf","version":"1.3"' "$(curl -s -H "Authorization: Bearer $TOKEN" -F document=@tests/files/printed.pdf "$SITE/api/text" | cut -c1-37)"
 check "a token that was changed: 401"   "401" "$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer ${TOKEN%??}xx" -F document=@tests/files/printed.pdf "$SITE/api/text")"
+
+# A token whose session was ended at the provider still has its signature and its time, and is refused
+# all the same: the site asks the provider about each token (--oauth.introspect).
+GIVEN=$(curl -s -d grant_type=password -d client_id=pdftext -d client_secret=pdftext-development-secret -d username=alice -d password=alice "$REALM/protocol/openid-connect/token")
+ENDED=$(echo "$GIVEN" | sed 's/.*"access_token":"\([^"]*\)".*/\1/')
+REFRESH=$(echo "$GIVEN" | sed 's/.*"refresh_token":"\([^"]*\)".*/\1/')
+curl -s -o /dev/null -u pdftext:pdftext-development-secret -d refresh_token="$REFRESH" "$REALM/protocol/openid-connect/logout"
+check "a token of an ended session: 401" "401" "$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $ENDED" -F document=@tests/files/printed.pdf "$SITE/api/text")"
+check "bob's is still taken"            "200" "$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $TOKEN" -F document=@tests/files/printed.pdf "$SITE/api/text")"
 
 kill "$SERVER" 2> /dev/null; wait "$SERVER" 2> /dev/null
 [ $failed = 1 ] && { echo "--- what pdftext wrote ---"; cat "$LOG"; }

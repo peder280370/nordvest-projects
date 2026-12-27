@@ -16,12 +16,24 @@
  * `GET /login` sends the browser to the provider, where the user signs in; the provider sends it back
  * to `/login/callback`, which the provider must have registered for this program, and there the code
  * it brings is exchanged for tokens, the ID token is checked, and who it names is put in the session:
- * the provider's name for the user, the name to show, the address and the roles. The tokens themselves
- * are not kept. Signing out is a POST, so that no link elsewhere can do it, and ends the session here
- * and then at the provider.
+ * the provider's name for the user, the name to show, the address and the roles. Signing out is a
+ * POST, so that no link elsewhere can do it, and ends the session here and then at the provider.
+ *
+ * Where the provider gives a refresh token, the program keeps it, in its own memory and under a name
+ * that only the session has, and when the access token has run out (some minutes; `renewAfter` says
+ * otherwise) it asks the provider for new tokens before it takes the session's word again. So roles
+ * that were changed at the provider are the roles here some minutes later, and one who signed out
+ * there, or was shut out, is signed out here. A provider that cannot be reached leaves things as they
+ * are until it can. The memory is this program's: when it starts again, those it kept tokens for sign
+ * in again, which a browser that is still signed in at the provider does without anyone noticing.
+ * `renew = false` keeps no tokens, and a session then lasts as long as its cookie whatever happens at
+ * the provider.
  *
  * A request that brings an access token of the same provider (`Authorization: Bearer …`), as a script
- * or another service does, is taken for whom the token names, with no session.
+ * or another service does, is taken for whom the token names, with no session. The token must be made
+ * for this program (`aud` or `azp`), unless `audience` names another or `anyAudience` is set. It is
+ * checked here, by its signature; with `client.introspect = true` (`oauth.introspect` in the settings)
+ * the provider is also asked whether it still stands by it.
  *
  * The session is the application's: a cookie that is signed and that the browser can read. Set
  * `app.secret`, or everyone is signed out when the program starts again.
@@ -29,9 +41,11 @@
 
 import web
 import web.auth.oauth
+import std.concurrent
 import std.crypto
 import std.http
 import std.jwt
+import std.time
 import std.toml
 import std.value
 
@@ -50,6 +64,15 @@ fn texts(claim: Value?) → [str]
     let items = (claim ?? → []).asList() ?? → []
     → [(v.asStr() ?? "") for v in items if v.asStr() ≠ nil]
 
+/** What the program keeps of one who signed in: the token to get new ones with, the ID token for signing out, and when to ask again. */
+class Held(var refresh: str, var id: str, var until: int, var renewing: bool = false)
+
+/** How many signed in the program keeps tokens for at most; when there are more, all are forgotten and sign in again. */
+let SESSIONS = 10000
+
+/** What a session holds of one who is signed in. */
+let KEPT = ["user", "user.name", "user.email", "user.roles", "signin.id"]
+
 /** Sign-in for an application, by a client of an identity provider. Made by `SignIn.on`. */
 pub class SignIn(app: App, client: Client, loginPath: str, callbackPath: str, logoutPath: str)
     /**
@@ -62,8 +85,21 @@ pub class SignIn(app: App, client: Client, loginPath: str, callbackPath: str, lo
     pub var rolesAt: str = "realm_access.roles"
     /** Where the browser goes when it has signed out. */
     pub var afterSignOut: str = "/"
-    /** Whom an access token that comes with a request must be made for (`aud`), if anyone in particular. */
+    /**
+     * Whom an access token that comes with a request must be made for (`aud`). As it stands, nil, the token
+     * must be for this program: it names the client among those it is for (`aud`), or as the one it was
+     * handed to (`azp`). A provider signs tokens for every program registered with it, and one made for
+     * another of them says nothing of what its holder may do here.
+     */
     pub var audience: str? = nil
+    /** True if an access token made for any program of the provider is taken, whomever it is for. */
+    pub var anyAudience: bool = false
+    /** True to keep the refresh token of one who signs in and ask the provider again, now and then, who and what the user is. */
+    pub var renew: bool = true
+    /** After how many seconds the provider is asked again. nil: when the access token has run out, as the provider says it does. */
+    pub var renewAfter: int? = nil
+    var held: [str: Held] = [:]
+    let turn: Mutex = Mutex()
 
     /**
      * Adds signing in to an application: the three routes, at these paths unless others are given.
@@ -79,7 +115,8 @@ pub class SignIn(app: App, client: Client, loginPath: str, callbackPath: str, lo
     /**
      * Sign-in as the settings have it: `oauth.issuer`, the provider's address; `oauth.client` and
      * `oauth.secret`, the program as it is registered there; and where they are set, `oauth.scopes`,
-     * `oauth.trust` (a file of authorities, for a provider with a certificate of one's own making)
+     * `oauth.trust` (a file of authorities, for a provider with a certificate of one's own making),
+     * `oauth.introspect` (`true` to ask the provider about each access token that comes with a request)
      * and `server.url`, where the site is reached.
      *
      * nil: `oauth.issuer` is empty or not among the settings: the site has no sign-in.
@@ -94,6 +131,7 @@ pub class SignIn(app: App, client: Client, loginPath: str, callbackPath: str, lo
         let client = Client(provider, settings.text("oauth.client"), settings.text("oauth.secret"))
         if settings.has("oauth.scopes") ∧ settings.text("oauth.scopes") ≠ ""
             client.scopes = settings.text("oauth.scopes")
+        client.introspect = settings.has("oauth.introspect") ∧ settings.flag("oauth.introspect")
         let s = SignIn.on(app, client)
         s.base = if settings.has("server.url") then settings.text("server.url").removeSuffix("/") else ""
         → Ok(s)
@@ -109,12 +147,131 @@ pub class SignIn(app: App, client: Client, loginPath: str, callbackPath: str, lo
     pub fn user(request: Request) → User?
         let session = app.session(request)
         if let subject = session["user"]
-            → User(subject, session["user.name"] ?? subject, session["user.email"] ?? "", (session["user.roles"] ?? "").split(" ").filter(r → r ≠ ""))
+            → current(session, subject)
         let given = request.header("Authorization") ?? → nil
         if ¬given.lower().startsWith("bearer ")
             → nil
         let token = client.access(given.slice(7).trim(), audience) ?? → nil
-        → named(token, token)
+        → if meant(token) then named(token, token) else nil
+
+    /**
+     * True if a token that the provider signed is an access token for this program. An ID token says who
+     * signed in and is no leave to ask, and a Keycloak marks its own (`typ`).
+     */
+    fn meant(token: Jwt) → bool
+        if token.text("typ") == "ID"
+            → false
+        → anyAudience ∨ audience ≠ nil ∨ client.id ∈ token.audiences ∨ token.text("azp") == client.id
+
+    /** The user as the session has it. */
+    fn shown(session: Session, subject: str) → User
+        → User(subject, session["user.name"] ?? subject, session["user.email"] ?? "", (session["user.roles"] ?? "").split(" ").filter(r → r ≠ ""))
+
+    /** The one a session says is signed in, after asking the provider again where it is time to. */
+    fn current(session: Session, subject: str) → User?
+        let key = session["signin.id"] ?? → shown(session, subject)
+        let now = nowMs() ÷ 1000
+        let refresh = due(key, now) ?? → signedOut(session, key)
+        if refresh == ""
+            → shown(session, subject)
+        match client.renew(refresh)
+            Ok(given): → renewed(session, subject, key, given, now)
+            Err(e):
+                // The provider could not be asked: things stay as they are, and it is asked again in a while.
+                again(key, now + 10)
+                → shown(session, subject)
+
+    /**
+     * The refresh token of a session that it is time to ask the provider about, which this request then does;
+     * "" for one that is not due, or that another request is asking about just now.
+     *
+     * nil: the program keeps nothing under the name: it has started again since, or the user signed out in another window.
+     */
+    fn due(key: str, now: int) → str?
+        turn.lock()
+        defer turn.unlock()
+        let h = held[key] ?? → nil
+        if h.until > now ∨ h.renewing
+            → ""
+        h.renewing = true
+        → h.refresh
+
+    fn again(key: str, at: int)
+        turn.lock()
+        defer turn.unlock()
+        let h = held[key] ?? return
+        h.until = at
+        h.renewing = false
+
+    /** Ends what a session says of who is signed in, and what the program keeps for it. Gives nobody. */
+    fn signedOut(session: Session, key: str) → User?
+        _ = forgotten(key)
+        for name in KEPT
+            session.remove(name)
+        → nil
+
+    /**
+     * Forgets what is kept under a name, and gives the ID token that was kept there.
+     *
+     * nil: nothing was kept under the name, or no ID token with it.
+     */
+    fn forgotten(key: str) → str?
+        turn.lock()
+        defer turn.unlock()
+        let h = held[key] ?? → nil
+        held.remove(key)
+        → if h.id == "" then nil else h.id
+
+    /** Keeps the tokens of one who signed in, under a name. */
+    fn keep(key: str, refresh: str, id: str, now: int, lifetime: int)
+        let wait = renewAfter ?? (if lifetime > 0 then lifetime else 300)
+        turn.lock()
+        defer turn.unlock()
+        if held.length ≥ SESSIONS ∧ ¬held.has(key)
+            held = [:]
+        held[key] = Held(refresh, id, now + wait)
+
+    /** What the provider said when asked again: new tokens, and the user as they name him now; or no, and nobody. */
+    fn renewed(session: Session, subject: str, key: str, given: Tokens?, now: int) → User?
+        let tokens = given ?? → signedOut(session, key)
+        let access = client.access(tokens.access).value()
+        let who = (if tokens.id == "" then nil else client.provider.checked(tokens.id, client.id).value()) ?? access
+        let user = renamed(who, access, shown(session, subject))
+        if user.subject ≠ subject
+            → signedOut(session, key)
+        keep(key, tokens.refresh ?? kept(key), tokens.id, now, tokens.expiresIn)
+        put(session, user)
+        → user
+
+    /** The refresh token kept under a name, for a provider that hands out no new one with new tokens. */
+    fn kept(key: str) → str
+        turn.lock()
+        defer turn.unlock()
+        → (held[key] ?▷ _.refresh) ?? ""
+
+    /** The user that new tokens name; as before, where neither of them can be read. */
+    fn renamed(who: Jwt?, access: Jwt?, before: User) → User
+        let said = who ?? → before
+        → named(said, access ?? said) ?? before
+
+    /**
+     * Signs in the one whom tokens name, as coming back from the provider does: the user goes into the
+     * session, and the refresh token, where there is one and `renew` is set, into the program's memory.
+     */
+    pub(pkg) fn begin(session: Session, who: User, tokens: Tokens)
+        put(session, who)
+        let refresh = tokens.refresh ?? return
+        if ¬renew
+            return
+        let key = Secret.token()
+        keep(key, refresh, tokens.id, nowMs() ÷ 1000, tokens.expiresIn)
+        session["signin.id"] = key
+
+    fn put(session: Session, who: User)
+        session["user"] = who.subject
+        session["user.name"] = who.name
+        session["user.email"] = who.email
+        session["user.roles"] = who.roles.join(" ")
 
     /** The user that a checked token names, with the roles of another: the ID token says who, and for a Keycloak the access token says what roles. */
     fn named(who: Jwt, roles: Jwt) → User?
@@ -155,7 +312,9 @@ pub class SignIn(app: App, client: Client, loginPath: str, callbackPath: str, lo
     /** A path of this site to come back to, from what a request asks for: never an address elsewhere. */
     fn back(asked: str?) → str
         let path = asked ?? "/"
-        → if path.startsWith("/") ∧ ¬path.startsWith("//") ∧ ¬path.contains("\\") then path else "/"
+        // A browser takes a backslash for a slash and reads past a tab or a line break, so `/\t/host` is `//host` to it: another site.
+        let plain = ∀ c ∈ path.chars(): c.toInt() > 32 ∧ c.toInt() ≠ 127 ∧ c ≠ '\\'
+        → if path.startsWith("/") ∧ ¬path.startsWith("//") ∧ plain then path else "/"
 
     /** GET /login: off to the provider, with what is needed to know the browser again when it is back. */
     fn leave(request: Request) → Response
@@ -179,31 +338,26 @@ pub class SignIn(app: App, client: Client, loginPath: str, callbackPath: str, lo
         if kept.length ≠ 3 ∨ ¬Secret.same(kept[0], request.query["state"] ?? "")
             → Response.error(400, "this is not the answer to a sign-in that this browser began: begin again at {loginPath}")
         let code = request.query["code"] ?? → Response.error(400, "the provider sent no code")
-        match signedIn(request, code, kept[1], kept[2])
-            Ok(who): → remember(session, who, to)
+        match signedIn(session, request, code, kept[1], kept[2])
+            Ok(who): → Response.redirect(to)
             Err(e): → failed("{e}")
 
     fn failed(reason: str) → Response
         eprintln("{app.name}: signing in failed: {reason}")
         → Response.error(401, "signing in failed")
 
-    /** The user that a code stands for: the code exchanged, and the tokens checked. */
-    fn signedIn(request: Request, code: str, nonce: str, verifier: str) → Result<User>
+    /** The user that a code stands for, now signed in: the code exchanged, and the tokens checked. */
+    fn signedIn(session: Session, request: Request, code: str, nonce: str, verifier: str) → Result<User>
         let tokens = client.exchange(code, here(request, callbackPath), verifier)?
         let who = client.identity(tokens, nonce)?
         let user = named(who, client.access(tokens.access) ?? who) ?? → Err("the ID token names nobody (it has no sub)")
+        begin(session, user, tokens)
         → Ok(user)
-
-    fn remember(session: Session, who: User, to: str) → Response
-        session["user"] = who.subject
-        session["user.name"] = who.name
-        session["user.email"] = who.email
-        session["user.roles"] = who.roles.join(" ")
-        → Response.redirect(to)
 
     /** POST /logout: the session here is ended, and then the provider's. */
     fn end(request: Request) → Response
         let session = app.session(request)
-        for name in ["user", "user.name", "user.email", "user.roles"]
+        let hint = session["signin.id"] ?▷ forgotten(_)
+        for name in KEPT
             session.remove(name)
-        → Response.redirect(client.signOutUrl(here(request, afterSignOut)) ?? afterSignOut)
+        → Response.redirect(client.signOutUrl(here(request, afterSignOut), hint) ?? afterSignOut)

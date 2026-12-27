@@ -34,6 +34,9 @@
  *                   another site is refused with 403, so a form elsewhere cannot act for one who is signed in
  *                   here. The browser says where a request comes from; a script, which says nothing, is let
  *                   through. `app.trust("https://other.example")` lets a site through.
+ *     headers       every answer says what a browser is to hold it to (`app.headers`): its type is not to be
+ *                   guessed, no other site shows it in a frame, and what a link from it tells the next site
+ *                   is the site and not the page. Over https the browser is told to come back by https only.
  *
  * A site is put together first and answers afterwards. Requests are answered by many tasks at once, so
  * adding a route, a page or a trusted site after the first request is refused with a panic that says so.
@@ -165,6 +168,22 @@ pub class App(pub name: str)
     pub var sessionCookie: str = "session"
     /** True if the session cookie is to travel over https only: set it where the site is reached by https. */
     pub var secureCookies: bool = false
+    /**
+     * The headers that every answer is given, unless the handler has set one of that name itself: what the
+     * browser is to hold the answer to. As it stands: the type of an answer is the one it says and is not
+     * guessed (`X-Content-Type-Options`), a page is shown in a frame by this site only (`X-Frame-Options`),
+     * and a link to another site tells it which site the reader came from and not which page (`Referrer-Policy`).
+     * A site adds to them before it answers, `app.headers["Content-Security-Policy"] = "default-src 'self'"`,
+     * and takes one away with `app.headers.remove(name)`.
+     */
+    pub let headers: [str: str] = ["X-Content-Type-Options": "nosniff", "X-Frame-Options": "SAMEORIGIN", "Referrer-Policy": "strict-origin-when-cross-origin"]
+    /**
+     * For how many seconds a browser that was answered over https is told to ask by https only
+     * (`Strict-Transport-Security`): a year as it stands, and 0 for no such header. It is said only where
+     * `secureCookies` is set, and never to a browser that asks for `localhost`, which would then refuse
+     * every other program on the machine that answers without https.
+     */
+    pub var httpsSeconds: int = 31536000
     var trusted: [str] = []
     var identity: TlsIdentity? = nil
     var sources: [str] = []
@@ -334,10 +353,25 @@ pub class App(pub name: str)
             → from ∉ ["same-origin", "none"]
         // An older browser says only where the page was; a script says neither, and holds no one's cookies.
         let page = Url.parse(origin) ?? → origin ≠ ""
-        → page.authority ≠ (request.header("Host") ?? "")
+        // The same host over http is another site to one that answers over https: anyone on the way can write its pages.
+        → page.authority ≠ (request.header("Host") ?? "") ∨ (secureCookies ∧ page.scheme ≠ "https")
 
     fn guarded(inner: Handler, request: Request) → Response
         → if foreign(request) then Response.error(403, "this request comes from another site") else inner(request)
+
+    /** True if the browser that asked is to be told to come back by https only. */
+    fn lasting(request: Request) → bool
+        let host = Url.parse("http://" + (request.header("Host") ?? "")) ?▷ _.host ?? ""
+        → secureCookies ∧ httpsSeconds > 0 ∧ host ∉ ["localhost", "127.0.0.1", "::1"]
+
+    /** The answer with the headers of the site, where the handler set none of that name. */
+    fn held(inner: Handler, request: Request) → Response
+        let response = inner(request)
+        for (name, value) in headers if ¬response.headers.has(name)
+            response.headers.set(name, value)
+        if lasting(request) ∧ ¬response.headers.has("Strict-Transport-Security")
+            response.headers.set("Strict-Transport-Security", "max-age={httpsSeconds}")
+        → response
 
     /**
      * The answer to a request, as the server would give it: through the log, the session, the error pages,
@@ -351,7 +385,8 @@ pub class App(pub name: str)
         let own: Handler = r → guarded(routes, r)
         let pages: Handler = r → explained(own, r)
         let sessions: Handler = r → remembered(pages, r)
-        → if log then logged(sessions)(request) else sessions(request)
+        let whole: Handler = r → held(sessions, r)
+        → if log then logged(whole)(request) else whole(request)
 
     // ── Serving ───────────────────────────────────────────────────────────────
 
@@ -359,9 +394,12 @@ pub class App(pub name: str)
      * Listens and answers in a task of its own, and returns at once with the port. Port 0 takes a free one.
      * `host` is "127.0.0.1" for this machine only and "0.0.0.0" for every network it is on.
      *
-     * Err: the port cannot be listened on.
+     * Err: the port cannot be listened on, or `secret` is shorter than 32 characters, which is a key that
+     *   can be found by trying, and with it anyone signs a session of their own.
      */
     pub fn start(host: str, port: int) → Result<int, NetError>
+        if secret.length < 32
+            → Err(Other("sign the sessions of {name}", "the secret is {secret.length} characters, and one of fewer than 32 can be found by trying; `Secret.token()` makes one"))
         let s = Server(self.handle)
         s.maxBody = maxBody
         s.identity = identity
@@ -384,7 +422,9 @@ pub class App(pub name: str)
      * `run` at the address the settings give: the options `server.host` and `server.port`, where the
      * settings have them, and 127.0.0.1 and 8080 where they do not. An option `server.secret` that is not
      * empty becomes the `secret` that sessions are signed with, and `server.certificate` with `server.key`,
-     * two files, make the site answer over https, as `secure` does. A program lists the two in its
+     * two files, make the site answer over https, as `secure` does. Where `server.url`, the address the
+     * site is reached at, begins with `https:`, as it does behind a proxy that does the encrypting, the
+     * session cookie travels over https only (`secureCookies`). A program lists the two in its
      * defaults, and they are then set by its file, its environment and `--server.port 9090`.
      *
      * Err: the port cannot be listened on, or the certificate and its key cannot be read.
@@ -396,6 +436,8 @@ pub class App(pub name: str)
         if key ≠ ""
             secret = key
         let certificate = if settings.has("server.certificate") then settings.text("server.certificate") else ""
+        if settings.has("server.url") ∧ settings.text("server.url").startsWith("https:")
+            secureCookies = true
         if certificate ≠ ""
             secure(certificate, if settings.has("server.key") then settings.text("server.key") else "")?
         → run(host, port)

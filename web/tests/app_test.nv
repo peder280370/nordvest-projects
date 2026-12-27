@@ -144,6 +144,12 @@ fn filesOfADirectoryAreServedAndNotSentTwice()
     let again = app.handle(Request.of("GET", "/static/site.css", headers: ["If-None-Match": sheet.header("ETag") ?? ""]))
     assertTrue(again.status == 304 ∧ again.text == "")
     assertEq(app.handle(Request.of("GET", "/static/none.css")).status, 404)
+    // No path leads out of the directory, written whole or with `..`, and a hidden file is not given.
+    writeText("nv_web_static/.env", "SECRET=1")
+    defer _ = rm("nv_web_static/.env")
+    let whole = joinPath(cwd(), "nv_web_static/site.css")
+    for path in ["%2F" + whole.removePrefix("/"), whole.replace("/", "%2F"), "%2e%2e/nv.pkg", "x%2F..%2F..%2Fnv.pkg", ".env"]
+        assertEq(app.handle(Request.of("GET", "/static/" + path)).status, 404)
 
 // ── Sessions ──────────────────────────────────────────────────────────────────
 
@@ -238,11 +244,50 @@ fn aRequestFromAnotherSiteThatWouldChangeSomethingIsRefused()
     assertEq(posted(app, ["Host": "site.example:8080", "Origin": "http://site.example:8080"]), 200)   // an older browser
     assertEq(posted(app, ["Host": "site.example", "Origin": "https://evil.example"]), 403)
     assertEq(posted(app, ["Host": "site.example", "Origin": "null"]), 403)
+    // To a site that answers over https, its own name over http is another site.
+    let encrypted = counting()
+    encrypted.secureCookies = true
+    assertEq(posted(encrypted, ["Host": "site.example", "Origin": "http://site.example"]), 403)
+    assertEq(posted(encrypted, ["Host": "site.example", "Origin": "https://site.example"]), 200)
     let looked = app.handle(Request.of("GET", "/look", headers: ["Sec-Fetch-Site": "cross-site", "Origin": "https://evil.example"]))
     assertEq(looked.status, 200)                                                                  // reading changes nothing
     let trusting = counting()
     trusting.trust("https://admin.example/")
     assertEq(posted(trusting, ["Host": "site.example", "Sec-Fetch-Site": "cross-site", "Origin": "https://admin.example"]), 200)
+
+// ── What the browser is held to ───────────────────────────────────────────────
+
+fn said(answer: Response) → str
+    → ["X-Content-Type-Options", "X-Frame-Options", "Referrer-Policy", "Strict-Transport-Security"].map(n → answer.header(n) ?? "-").join(" | ")
+
+@test
+fn everyAnswerSaysWhatTheBrowserIsHeldTo()
+    let app = site(true)
+    app.get("/framed", req → Response.text("for a frame").with("X-Frame-Options", "DENY"))
+    assertEq(said(app.handle(browser("/"))), "nosniff | SAMEORIGIN | strict-origin-when-cross-origin | -")
+    assertEq(said(app.handle(browser("/nowhere"))), "nosniff | SAMEORIGIN | strict-origin-when-cross-origin | -")
+    assertEq(said(app.handle(browser("/broken"))), "nosniff | SAMEORIGIN | strict-origin-when-cross-origin | -")
+    assertEq(said(app.handle(browser("/framed"))), "nosniff | DENY | strict-origin-when-cross-origin | -")
+    // Over https the browser is told to come back that way, but for one that asks for this machine by name.
+    let encrypted = site(false)
+    encrypted.secureCookies = true
+    encrypted.headers.remove("X-Frame-Options")
+    encrypted.headers["Content-Security-Policy"] = "default-src 'self'"
+    let far = encrypted.handle(Request.of("GET", "/", headers: ["Host": "site.example"]))
+    assertEq(said(far), "nosniff | - | strict-origin-when-cross-origin | max-age=31536000")
+    assertEq(far.header("Content-Security-Policy") ?? "", "default-src 'self'")
+    assertEq(said(encrypted.handle(Request.of("GET", "/", headers: ["Host": "localhost:8443"]))), "nosniff | - | strict-origin-when-cross-origin | -")
+    encrypted.httpsSeconds = 0
+    assertEq(said(encrypted.handle(Request.of("GET", "/", headers: ["Host": "site.example"]))), "nosniff | - | strict-origin-when-cross-origin | -")
+
+@test
+fn aSecretThatCanBeFoundByTryingIsRefused()
+    let app = site(false)
+    app.secret = "not long"
+    match app.start("127.0.0.1", 0)
+        Ok(port): fail("a site with a secret of 8 characters was started")
+        Err(e): assertTrue(e.message().contains("the secret is 8 characters"))
+    assertTrue(app.port == nil)
 
 @test
 fn aSiteIsSetUpBeforeItAnswers()

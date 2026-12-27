@@ -29,6 +29,18 @@
         "http://localhost:18080/*"
       ],
       "webOrigins": ["+"],
+      "protocolMappers": [
+        {
+          "name": "the program among those its tokens are for",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "config": {
+            "included.client.audience": "pdftext",
+            "access.token.claim": "true",
+            "introspection.token.claim": "true"
+          }
+        }
+      ],
       "attributes": {
         "post.logout.redirect.uris": "http://localhost:8080/*##http://127.0.0.1:8080/*##https://localhost:8443/*##http://localhost:18080/*",
         "pkce.code.challenge.method": "S256"

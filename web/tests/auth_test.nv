@@ -52,18 +52,37 @@ fn basicAsksAndLetsTheRightOnesThrough()
 class Stand
     var issuer: str = ""
     var asked: [str] = []
+    /** The refresh tokens it was shown, in order; whether it refuses them; and whether it stands by the tokens it is asked about. */
+    var refreshed: [str] = []
+    var refuses: bool = false
+    var active: bool = true
 
     fn configuration(req: Request) → Response
         → Response.json(Map(["issuer": Str(issuer), "authorization_endpoint": Str(issuer + "/auth"), "token_endpoint": Str(issuer + "/token"),
-            "jwks_uri": Str(issuer + "/keys"), "end_session_endpoint": Str(issuer + "/logout")]))
+            "jwks_uri": Str(issuer + "/keys"), "end_session_endpoint": Str(issuer + "/logout"),
+            "introspection_endpoint": Str(issuer + "/introspect")]))
 
     fn token(req: Request) → Response
         let (id, secret) = req.basicAuth() ?? → Response.json(Map(["error": Str("invalid_client")]), 401)
         let form = req.form()
+        if form["grant_type"] == "refresh_token"
+            → again(form["refresh_token"] ?? "")
         asked.push("{id} {secret} {form["grant_type"] ?? ""} {form["redirect_uri"] ?? ""} {(form["code_verifier"] ?? "").length}")
         if form["code"] ≠ "the-code"
             → Response.json(Map(["error": Str("invalid_grant"), "error_description": Str("Code not valid")]), 400)
         → Response.json(Map(["access_token": Str("opaque"), "id_token": Str(ALICE), "expires_in": Int(300)]))
+
+    /** New tokens for a refresh token, each with the next refresh token; or no. */
+    fn again(shown: str) → Response
+        refreshed.push(shown)
+        if refuses
+            → Response.json(Map(["error": Str("invalid_grant"), "error_description": Str("Session not active")]), 400)
+        → Response.json(Map(["access_token": Str(ALICE), "id_token": Str(ALICE), "refresh_token": Str("r{refreshed.length + 1}"), "expires_in": Int(300)]))
+
+    fn introspect(req: Request) → Response
+        if req.basicAuth() == nil ∨ req.form()["token"] == nil
+            → Response.json(Map(["error": Str("invalid_request")]), 400)
+        → Response.json(Map(["active": Bool(active)]))
 
     /** Starts answering; the server, to stop it. */
     fn start() → Server
@@ -71,6 +90,7 @@ class Stand
         routes.get("/realms/demo/.well-known/openid-configuration", self.configuration)
         routes.get("/realms/demo/keys", req → Response.jsonText(KEYS))
         routes.post("/realms/demo/token", self.token)
+        routes.post("/realms/demo/introspect", self.introspect)
         let server = Server(routes.handle)
         let port = server.start("127.0.0.1", 0) ?? 0
         issuer = "http://127.0.0.1:{port}/realms/demo"
@@ -86,6 +106,7 @@ fn aProviderIsReadFromWhatItSaysOfItself()
     assertEq(provider.token, stand.issuer + "/token")
     assertEq(provider.endSession ?? "", stand.issuer + "/logout")
     assertEq(provider.keys.length, 1)
+    assertEq(provider.introspection ?? "", stand.issuer + "/introspect")
     // The issuer is as the provider writes it, to the letter.
     assertTrue(Provider.discover(stand.issuer + "/").isErr())
     assertTrue(Provider.discover(stand.issuer.replace("127.0.0.1", "localhost")).isErr())
@@ -142,10 +163,20 @@ fn aTokenThatHeldIsTakenAgainWithoutCheckingForAWhile()
 
 /** A site with sign-in against a provider at `issuer`, whose keys are KEYS; `/become` signs one in without a provider. */
 fn guarded(issuer: str) → (App, SignIn)
+    → site(Client(Provider(issuer, issuer + "/auth", issuer + "/token", Jwks.parse(KEYS)!, "", issuer + "/logout"), "pdftext", "s3cret"))
+
+/** The program as the provider of ALICE's token has it, but for the addresses that a stand answers at. */
+fn clientOf(stand: Stand) → Client
+    let provider = Provider(ISSUER, ISSUER + "/auth", stand.issuer + "/token", Jwks.parse(KEYS)!, "", ISSUER + "/logout")
+    provider.introspection = stand.issuer + "/introspect"
+    → Client(provider, "pdftext", "s3cret")
+
+/** A site with sign-in by a client. `/begin` signs one in as coming back from the provider does, with tokens to renew. */
+fn site(client: Client) → (App, SignIn)
     let app = App("test")
     app.log = false
-    let provider = Provider(issuer, issuer + "/auth", issuer + "/token", Jwks.parse(KEYS)!, "", issuer + "/logout")
-    let signIn = SignIn.on(app, Client(provider, "pdftext", "s3cret"))
+    let signIn = SignIn.on(app, client)
+    app.get("/begin", req → begun(app, signIn, req))
     app.get("/", req → Response.text("open to {signIn.user(req) ?▷ _.name ?? "anyone"}"))
     app.get("/account", signIn.required(req → Response.text("the account of {signIn.user(req) ?▷ _.name ?? "?"}")))
     let keep = app.group("/keep")
@@ -154,6 +185,11 @@ fn guarded(issuer: str) → (App, SignIn)
     app.get("/become", req → become(app, req))
     app.get("/peek", req → Response.text(app.session(req)[req.query["name"] ?? ""] ?? "none"))
     → (app, signIn)
+
+fn begun(app: App, signIn: SignIn, req: Request) → Response
+    let who = User(req.query["sub"] ?? "3f1c-alice", "al", "", ["keeper"])
+    signIn.begin(app.session(req), who, Tokens("opaque", ALICE, if req.query.has("once") then nil else "r1", 300))
+    → Response.text("begun")
 
 fn become(app: App, req: Request) → Response
     let session = app.session(req)
@@ -214,6 +250,23 @@ fn anAccessTokenOfTheProviderSignsARequestIn()
     assertEq(app.handle(bearing("/account", ALICE)).status, 200)
 
 @test
+fn anAccessTokenMadeForAnotherProgramIsNotTaken()
+    // The same provider and keys, and a program registered there under another name than those ALICE's token is for.
+    let app = App("test")
+    app.log = false
+    let provider = Provider(ISSUER, ISSUER + "/auth", ISSUER + "/token", Jwks.parse(KEYS)!)
+    let signIn = SignIn.on(app, Client(provider, "tracer", "s3cret"))
+    app.get("/account", signIn.required(req → Response.text("the account of {signIn.user(req) ?▷ _.name ?? "?"}")))
+    assertEq(app.handle(bearing("/account", ALICE)).status, 401)
+    assertTrue(signIn.user(bearing("/", ALICE)) == nil)
+    signIn.audience = "account"
+    assertEq(app.handle(bearing("/account", ALICE)).text, "the account of alice")
+    signIn.audience = nil
+    assertEq(app.handle(bearing("/account", ALICE)).status, 401)
+    signIn.anyAudience = true
+    assertEq(app.handle(bearing("/account", ALICE)).text, "the account of alice")
+
+@test
 fn leavingToSignInRemembersWhatToComeBackWith()
     let (app, signIn) = guarded(ISSUER)
     let left = app.handle(browser("/login?back=/account"))
@@ -229,7 +282,7 @@ fn leavingToSignInRemembersWhatToComeBackWith()
     assertEq(challenge(kept[2]), to["code_challenge"] ?? "")
     assertEq(app.handle(browser("/peek?name=signin.back", cookie)).text, "/account")
     // Never to an address elsewhere.
-    for elsewhere in ["//evil.example", "https://evil.example/", "/\\evil.example", "evil"]
+    for elsewhere in ["//evil.example", "https://evil.example/", "/\\evil.example", "evil", "/\t/evil.example", "/\n/evil.example", "/ /evil.example"]
         let away = cookieOf(app.handle(browser("/login?{Query.of(["back": elsewhere])}")))
         assertEq(app.handle(browser("/peek?name=signin.back", away)).text, "/")
     // Where the site is said to be, that is where the provider sends back to.
@@ -271,3 +324,104 @@ fn signingOutEndsTheSessionHereAndThenTheProviders()
     assertEq(out.status, 303)
     assertEq(out.header("Location") ?? "", ISSUER + "/logout?client_id=pdftext&post_logout_redirect_uri=http%3A%2F%2Flocalhost%3A8080%2F")
     assertEq(app.handle(browser("/", cookieOf(out))).text, "open to anyone")
+
+@test
+fn oneWhoIsSignedInIsAskedAboutAgainAtTheProvider()
+    let stand = Stand()
+    let server = stand.start()
+    let (app, signIn) = site(clientOf(stand))
+    // Until it is time, the session's word is taken and the provider is left alone.
+    let cookie = cookieOf(app.handle(browser("/begin")))
+    assertEq(app.handle(browser("/account", cookie)).text, "the account of al")
+    assertEq(app.handle(browser("/keep/all", cookie)).text, "kept")
+    assertEq(stand.refreshed.length, 0)
+    // When it is: new tokens, and the user is who and what they say now. Each refresh token is used once.
+    signIn.renewAfter = 0
+    let fresh = cookieOf(app.handle(browser("/begin")))
+    let renewed = app.handle(browser("/account", fresh))
+    assertEq(renewed.text, "the account of alice")
+    assertEq(app.handle(browser("/peek?name=user.roles", cookieOf(renewed))).text, "reader")
+    assertEq(app.handle(browser("/keep/all", fresh)).status, 403)
+    assertEq(stand.refreshed.join(" "), "r1 r2 r3")
+    // A provider that cannot be asked leaves things as they are.
+    server.stop()
+    server.wait()
+    assertEq(app.handle(browser("/account", cookieOf(renewed))).text, "the account of alice")
+    assertEq(app.handle(browser("/keep/all", cookieOf(renewed))).status, 403)
+
+@test
+fn oneWhomTheProviderNoLongerKnowsIsSignedOut()
+    let stand = Stand()
+    let server = stand.start()
+    defer server.stop()
+    let (app, signIn) = site(clientOf(stand))
+    signIn.renewAfter = 0
+    let cookie = cookieOf(app.handle(browser("/begin")))
+    assertEq(app.handle(browser("/account", cookie)).text, "the account of alice")
+    stand.refuses = true
+    let out = app.handle(browser("/account", cookie))
+    assertEq(out.status, 303)
+    assertEq(app.handle(browser("/peek?name=user", cookieOf(out))).text, "none")
+    // The program has forgotten the tokens: the old cookie is nobody's, and the provider is not asked again.
+    let asked = stand.refreshed.length
+    assertEq(app.handle(browser("/account", cookie)).status, 303)
+    assertEq(stand.refreshed.length, asked)
+    // New tokens that name somebody else end the session too.
+    stand.refuses = false
+    let other = cookieOf(app.handle(browser("/begin?sub=somebody-else")))
+    assertEq(app.handle(browser("/account", other)).status, 303)
+
+@test
+fn aSessionWithoutTokensToRenewLastsAsItsCookieDoes()
+    let stand = Stand()
+    let server = stand.start()
+    defer server.stop()
+    let (app, signIn) = site(clientOf(stand))
+    signIn.renewAfter = 0
+    // The provider gave no refresh token.
+    let once = cookieOf(app.handle(browser("/begin?once=1")))
+    assertEq(app.handle(browser("/peek?name=signin.id", once)).text, "none")
+    assertEq(app.handle(browser("/account", once)).text, "the account of al")
+    // The site keeps none.
+    signIn.renew = false
+    let plain = cookieOf(app.handle(browser("/begin")))
+    assertEq(app.handle(browser("/peek?name=signin.id", plain)).text, "none")
+    assertEq(app.handle(browser("/account", plain)).text, "the account of al")
+    assertEq(stand.refreshed.length, 0)
+
+@test
+fn signingOutTellsTheProviderWhoseSessionItIs()
+    let stand = Stand()
+    let (app, signIn) = site(clientOf(stand))
+    let cookie = cookieOf(app.handle(browser("/begin")))
+    let out = app.handle(Request.of("POST", "/logout", headers: ["Cookie": cookie, "Host": "localhost:8080"]))
+    assertEq(out.status, 303)
+    assertEq(Url.parse(out.header("Location") ?? "")!.params["id_token_hint"] ?? "", ALICE)
+    assertEq(app.handle(browser("/account", cookieOf(out))).status, 303)
+    // And what was kept is gone: the cookie from before signing out is nobody's.
+    assertEq(app.handle(browser("/account", cookie)).status, 303)
+
+@test
+fn theProviderIsAskedWhetherItStandsByAnAccessToken()
+    let stand = Stand()
+    let server = stand.start()
+    defer server.stop()
+    let client = clientOf(stand)
+    let (app, signIn) = site(client)
+    assertTrue(client.inForce(ALICE) ?? false)
+    client.introspect = true
+    assertEq(app.handle(bearing("/account", ALICE)).text, "the account of alice")
+    // What it said is taken for a while, and then it is asked again.
+    stand.active = false
+    assertEq(app.handle(bearing("/account", ALICE)).status, 200)
+    client.provider.cacheSeconds = 0
+    assertEq(app.handle(bearing("/account", ALICE)).status, 401)
+    assertTrue(¬(client.inForce(ALICE) ?? true))
+    // A provider that cannot be asked, or has no address to ask at: the token is not taken.
+    stand.active = true
+    assertEq(app.handle(bearing("/account", ALICE)).status, 200)
+    client.provider.introspection = nil
+    assertEq(app.handle(bearing("/account", ALICE)).status, 401)
+    assertTrue(client.inForce(ALICE).isErr())
+    client.introspect = false
+    assertEq(app.handle(bearing("/account", ALICE)).status, 200)
