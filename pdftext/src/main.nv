@@ -5,17 +5,22 @@
  *     pdftext --page 2 paper.pdf     of one page, counted from 1
  *     pdftext --marks paper.pdf      with a line "--- page n ---" before each page
  *     pdftext --info paper.pdf       the version, the page count, title and author
+ *     pdftext --serve                a page in the browser that takes a file: http://127.0.0.1:8080
+ *     pdftext --help                 the options
  */
 
 import pdf
 import pdftext.options
+import pdftext.site
+import web
+import std.toml
 import std.process
 
 /** Says what went wrong, and ends with the status given. */
 fn fail(message: str, status: int)
     eprintln("pdftext: {message}")
     if status == 2
-        eprintln("usage: pdftext [--page n] [--marks] [--info] file.pdf")
+        eprint(Options.usage())
     exit(status)
 
 /** `--info`: what the file says about itself. */
@@ -59,10 +64,28 @@ fn run(doc: Pdf, options: Options)
     else
         exit(showPages(doc, options))
 
+/** `--serve`: the program as a web site, until it is stopped. */
+fn serve(settings: Settings)
+    match site(settings.text("server.templates"), settings.flag("server.reload"))
+        Ok(app): listen(app, settings)
+        Err(e): fail("{e}", 1)
+
+/** The site answering, until it is stopped. */
+fn listen(app: App, settings: Settings)
+    match app.serve(settings)
+        Ok(port): return
+        Err(e): fail(e.message(), 1)
+
 fn main()
     let options = Options.parse(args())
     if let problem = options.problem
         fail(problem, 2)
+    if options.help
+        print(Options.usage())
+        return
+    if options.serve
+        serve(options.settings!)
+        return
     match Pdf.open(options.path)
         Err(e): fail("{e}", 1)
         Ok(doc): run(doc, options)

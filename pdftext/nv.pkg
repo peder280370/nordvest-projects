@@ -1,7 +1,8 @@
 name = "pdftext"
 version = "0.1.0"
-description = "Prints the text of a PDF file"
+description = "The text of a PDF file, printed or shown in a browser"
 entry = "main.nv"
 
 [dependencies]
 pdf = { git = "https://github.com/peder280370/nordvest-projects", version = "0.2.0", dir = "pdf" }
+web = { path = "../web" }

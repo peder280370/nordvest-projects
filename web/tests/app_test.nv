@@ -1,0 +1,269 @@
+import web
+import std.fs
+import std.crypto
+import std.http
+import std.test
+import std.toml
+import std.value
+
+let LAYOUT = r"""<html><head><title>{{ block title }}site{{ end }}</title></head>
+<body>{{ block body }}{{ end }}</body></html>
+"""
+
+let HELLO = r"""{{ extends "layout.html" }}
+{{ block title }}{{ name }}{{ end }}
+{{ block body }}<h1>Hello, {{ name }}</h1>{{ end }}
+"""
+
+let ERROR = r"""{{ extends "layout.html" }}
+{{ block body }}<h1>{{ status }}</h1><p>{{ message }}</p><p>{{ path }}</p>{{ end }}
+"""
+
+fn broken(req: Request) → Response
+    let xs = [1]
+    → Response.text("{xs[req.path.length]}")
+
+/** A site with two pages and a handler that panics. With `errors`, it has an error page too. */
+fn site(errors: bool) → App
+    let app = App("test")
+    app.log = false
+    assertTrue(app.template("layout.html", LAYOUT).isOk() ∧ app.template("hello.html", HELLO).isOk())
+    if errors
+        assertTrue(app.template(ERROR_PAGE, ERROR).isOk())
+    app.get("/hello/:name", req → app.page("hello.html", Map(["name": Str(req.param("name") ?? "")])))
+    app.get("/missing-page", req → app.page("nowhere.html", Map([:])))
+    app.get("/broken", broken)
+    app.get("/api/thing", req → Response.json(Map(["ok": Bool(true)])))
+    → app
+
+fn browser(path: str) → Request
+    → Request.of("GET", path, headers: ["Accept": "text/html,application/xhtml+xml"])
+
+@test
+fn aPageIsATemplateWrittenOut()
+    let answer = site(true).handle(browser("/hello/Ada%20%3CL%3E"))
+    assertEq(answer.status, 200)
+    assertEq(answer.header("Content-Type") ?? "", "text/html; charset=utf-8")
+    assertTrue(answer.text.contains("<title>Ada &lt;L&gt;</title>"))
+    assertTrue(answer.text.contains("<h1>Hello, Ada &lt;L&gt;</h1>"))
+
+@test
+fn aBrowserIsShownTheErrorPage()
+    let answer = site(true).handle(browser("/nowhere"))
+    assertEq(answer.status, 404)
+    assertTrue(answer.text.contains("<h1>404</h1><p>404 Not Found</p><p>/nowhere</p>"))
+    assertEq(answer.header("Content-Type") ?? "", "text/html; charset=utf-8")
+
+@test
+fn aScriptIsGivenPlainText()
+    let app = site(true)
+    assertEq(app.handle(Request.of("GET", "/nowhere")).text, "404 Not Found\n")
+    assertEq(app.handle(Request.of("GET", "/nowhere", headers: ["Accept": "*/*"])).text, "404 Not Found\n")
+    assertEq(app.handle(Request.of("POST", "/broken")).header("Allow") ?? "", "GET")
+
+@test
+fn withoutAnErrorPageTheAnswerIsPlain()
+    assertEq(site(false).handle(browser("/nowhere")).text, "404 Not Found\n")
+
+@test
+fn aPanicIsTheErrorPage()
+    let answer = site(true).handle(browser("/broken"))
+    assertEq(answer.status, 500)
+    assertTrue(answer.text.contains("<h1>500</h1>"))
+
+@test
+fn aPageThatIsNotThereIsA500()
+    assertEq(site(true).handle(browser("/missing-page")).status, 500)
+    assertEq(site(false).handle(browser("/missing-page")).text, "500 Internal Server Error\n")
+
+@test
+fn anAnswerThatIsNotAnErrorIsLeftAlone()
+    assertEq(site(true).handle(browser("/api/thing")).text, "\{\"ok\":true}")
+
+@test
+fn theSiteIsServedAndStopped()
+    let app = site(true)
+    let port = app.start("127.0.0.1", 0) ?? -1
+    assertTrue(port > 0 ∧ app.port == port)
+    match Http.get("http://127.0.0.1:{port}/hello/Bo")
+        Ok(r): assertTrue(r.text.contains("<h1>Hello, Bo</h1>"))
+        Err(m): fail("{m}")
+    app.stop()
+    app.wait()
+    assertTrue(app.port == nil ∧ Http.get("http://127.0.0.1:{port}/").isErr())
+
+/** A directory of pages made for one test, under the name given; the test takes it away again. */
+fn pagesIn(directory: str, greeting: str)
+    mkdir(directory)
+    writeText(joinPath(directory, "layout.html"), LAYOUT)
+    writeText(joinPath(directory, "hello.html"), HELLO.replace("Hello", greeting))
+
+fn without(directory: str)
+    _ = rm(joinPath(directory, "layout.html")) + rm(joinPath(directory, "hello.html")) + rm(directory)
+
+fn greeted(app: App) → str
+    → app.page("hello.html", Map(["name": Str("Ada")])).text
+
+@test
+fn pagesAreFilesReadOnceAndKept()
+    pagesIn("nv_web_kept", "Hello")
+    defer without("nv_web_kept")
+    let app = App("test")
+    assertEq(app.templatesFrom("nv_web_kept") ?? 0, 2)
+    assertTrue(greeted(app).contains("<h1>Hello, Ada</h1>"))
+    pagesIn("nv_web_kept", "Goodbye")
+    assertTrue(greeted(app).contains("<h1>Hello, Ada</h1>"))
+
+@test
+fn withReloadAChangedFileShowsAtOnce()
+    pagesIn("nv_web_fresh", "Hello")
+    defer without("nv_web_fresh")
+    let app = App("test")
+    app.reload = true
+    assertTrue(app.templatesFrom("nv_web_fresh").isOk())
+    assertTrue(greeted(app).contains("<h1>Hello, Ada</h1>"))
+    pagesIn("nv_web_fresh", "Goodbye")
+    assertTrue(greeted(app).contains("<h1>Goodbye, Ada</h1>"))
+
+@test
+fn aDirectoryThatIsNowhereIsSaid()
+    let problem = "{App("test").templatesFrom("nv_web_no_such_directory").error() ?? "found"}"
+    assertTrue(problem.startsWith("web: there is no directory 'nv_web_no_such_directory' of pages in "))
+    assertTrue(located("nv_web_no_such_directory") == nil ∧ located("src") == "src")
+
+@test
+fn filesOfADirectoryAreServedAndNotSentTwice()
+    mkdir("nv_web_static")
+    writeText("nv_web_static/site.css", "body \{ margin: 0 }")
+    defer _ = rm("nv_web_static/site.css") + rm("nv_web_static")
+    let app = site(true)
+    app.files("/static", "nv_web_static")
+    let sheet = app.handle(browser("/static/site.css"))
+    assertEq(sheet.text, "body \{ margin: 0 }")
+    assertEq(sheet.header("Content-Type") ?? "", "text/css; charset=utf-8")
+    let again = app.handle(Request.of("GET", "/static/site.css", headers: ["If-None-Match": sheet.header("ETag") ?? ""]))
+    assertTrue(again.status == 304 ∧ again.text == "")
+    assertEq(app.handle(Request.of("GET", "/static/none.css")).status, 404)
+
+// ── Sessions ──────────────────────────────────────────────────────────────────
+
+/** A site that counts the visits of each browser, and forgets them when asked. */
+fn counting() → App
+    let app = App("test")
+    app.log = false
+    app.get("/visit", req → visited(app, req))
+    app.get("/look", req → Response.text(app.session(req)["visits"] ?? "none"))
+    app.post("/forget", req → forgotten(app, req))
+    → app
+
+fn visited(app: App, req: Request) → Response
+    let session = app.session(req)
+    let visits = (session["visits"] ?▷ _.toInt() ?? 0) + 1
+    session["visits"] = "{visits}"
+    session["name"] = "Ada & Bo; ø"
+    → Response.text("{visits} {app.session(req)["name"] ?? ""}")
+
+fn forgotten(app: App, req: Request) → Response
+    app.session(req).clear()
+    → Response.text("forgotten")
+
+/** The cookie an answer sets, as the browser would send it back: `name=value`. */
+fn kept(answer: Response) → str
+    → (answer.header("Set-Cookie") ?? "").split(";")[0]
+
+fn with(path: str, cookie: str) → Request
+    → Request.of("GET", path, headers: ["Cookie": cookie])
+
+@test
+fn aSessionIsRememberedFromOneRequestToTheNext()
+    let app = counting()
+    let first = app.handle(Request.of("GET", "/visit"))
+    assertEq(first.text, "1 Ada & Bo; ø")
+    let second = app.handle(with("/visit", kept(first)))
+    assertEq(second.text, "2 Ada & Bo; ø")
+    assertEq(app.handle(with("/look", kept(second))).text, "2")
+    assertEq(app.handle(Request.of("GET", "/look")).text, "none")
+
+@test
+fn theCookieIsSetOnlyWhenTheSessionChanged()
+    let app = counting()
+    let first = app.handle(Request.of("GET", "/visit"))
+    let cookie = first.header("Set-Cookie") ?? ""
+    assertTrue(cookie.startsWith("session=") ∧ cookie.endsWith("; Path=/; Max-Age=1209600; HttpOnly; SameSite=Lax"))
+    assertTrue(app.handle(with("/look", kept(first))).header("Set-Cookie") == nil)
+    app.secureCookies = true
+    assertTrue((app.handle(Request.of("GET", "/visit")).header("Set-Cookie") ?? "").contains("; Secure"))
+
+@test
+fn aCookieThatWasChangedOrSignedByAnotherIsNoSession()
+    let app = counting()
+    let cookie = kept(app.handle(Request.of("GET", "/visit")))
+    assertEq(app.handle(with("/look", cookie)).text, "1")
+    assertEq(app.handle(with("/look", cookie.replace("visits%3D1", "visits%3D9"))).text, "none")
+    assertEq(app.handle(with("/look", cookie.slice(0, cookie.length - 2))).text, "none")
+    assertEq(app.handle(with("/look", "session=visits%3D9")).text, "none")
+    assertEq(app.handle(with("/look", "session=visits%3D9.")).text, "none")
+    assertEq(counting().handle(with("/look", cookie)).text, "none")
+    let other = counting()
+    other.secret = app.secret
+    assertEq(other.handle(with("/look", cookie)).text, "1")
+
+@test
+fn aSessionRunsOut()
+    let app = counting()
+    app.sessionSeconds = -1
+    let cookie = kept(app.handle(Request.of("GET", "/visit")))
+    assertEq(app.handle(with("/look", cookie)).text, "none")
+
+@test
+fn clearingHasTheBrowserForgetTheCookie()
+    let app = counting()
+    let cookie = kept(app.handle(Request.of("GET", "/visit")))
+    let answer = app.handle(Request.of("POST", "/forget", headers: ["Cookie": cookie]))
+    assertTrue((answer.header("Set-Cookie") ?? "").startsWith("session=; Path=/; Max-Age=0;"))
+
+// ── Other sites ───────────────────────────────────────────────────────────────
+
+fn posted(app: App, headers: [str: str]) → int
+    → app.handle(Request.of("POST", "/forget", headers: headers)).status
+
+@test
+fn aRequestFromAnotherSiteThatWouldChangeSomethingIsRefused()
+    let app = counting()
+    assertEq(posted(app, ["Host": "site.example"]), 200)                                          // a script
+    assertEq(posted(app, ["Host": "site.example", "Sec-Fetch-Site": "same-origin"]), 200)        // the site's own form
+    assertEq(posted(app, ["Host": "site.example", "Sec-Fetch-Site": "none"]), 200)               // typed by the user
+    assertEq(posted(app, ["Host": "site.example", "Sec-Fetch-Site": "cross-site", "Origin": "https://evil.example"]), 403)
+    assertEq(posted(app, ["Host": "site.example", "Sec-Fetch-Site": "same-site", "Origin": "https://other.site.example"]), 403)
+    assertEq(posted(app, ["Host": "site.example:8080", "Origin": "http://site.example:8080"]), 200)   // an older browser
+    assertEq(posted(app, ["Host": "site.example", "Origin": "https://evil.example"]), 403)
+    assertEq(posted(app, ["Host": "site.example", "Origin": "null"]), 403)
+    let looked = app.handle(Request.of("GET", "/look", headers: ["Sec-Fetch-Site": "cross-site", "Origin": "https://evil.example"]))
+    assertEq(looked.status, 200)                                                                  // reading changes nothing
+    app.trust("https://admin.example/")
+    assertEq(posted(app, ["Host": "site.example", "Sec-Fetch-Site": "cross-site", "Origin": "https://admin.example"]), 200)
+
+// ── https ─────────────────────────────────────────────────────────────────────
+
+// tests/files/site.crt and site.key were made for these tests, for the name localhost: they guard nothing.
+let PIN = "01fef0fb99e4e917e9539cd6e9c0c9b1e16fc0e3e05a0c23675dcc660a7c3455"
+
+@test
+fn aSiteWithACertificateAnswersOverHttps()
+    let app = counting()
+    assertTrue(app.secure("tests/files/site.crt", "tests/files/site.key").isOk())
+    let port = app.start("127.0.0.1", 0) ?? -1
+    defer app.stop()
+    match Http.get("https://localhost:{port}/visit", trust: "tests/files/site.crt")
+        Ok(r): assertTrue(r.text.startsWith("1 ") ∧ (r.header("Set-Cookie") ?? "").contains("; Secure"))
+        Err(m): fail("{m}")
+    match Http.get("https://127.0.0.1:{port}/look", pin: PIN)
+        Ok(r): assertEq(r.text, "none")
+        Err(m): fail("{m}")
+    assertTrue("{Http.get("https://localhost:{port}/look").error() ?? "answered"}".contains("was not accepted"))
+    assertTrue(Http.get("http://localhost:{port}/look").isErr())
+
+@test
+fn aCertificateThatIsNotThereIsSaid()
+    let problem = App("test").secure("tests/files/none.crt", "tests/files/site.key").error() ?▷ _.message() ?? "read"
+    assertEq(problem, "read a TLS identity: the file tests/files/none.crt cannot be read")

@@ -1,0 +1,408 @@
+/**
+ * web: what a web application needs around `std.http`, in one object.
+ *
+ *     let app = App("notes")
+ *     app.templatesFrom("templates")?                    the pages: every file under templates/, read once and kept
+ *     app.get("/", req → app.page("index.html", Map(["title": Str("Notes")])))
+ *     app.post("/notes", create)                         fn create(req: Request) → Response
+ *     app.files("/static", "public")
+ *     app.run("127.0.0.1", 8080)?                        or app.serve(settings)?
+ *
+ * An `App` holds a `Router` and the `Templates` of the site, and adds what every site wants:
+ *
+ *     pages         app.page(name, data) renders a template as the answer; one that fails is a 500 and a line on standard error.
+ *                   The templates are files of the project, in a directory that is looked for from where the program
+ *                   is run and then beside the program itself, so the site is found wherever it is started from.
+ *                   They are read when the site starts; with `reload` set they are read again for every page,
+ *                   which is for writing them. `app.template(name, text)` adds one that the program holds as text.
+ *     error pages   a template named `error.html`, if there is one, is what a browser is shown for 404, 500 and
+ *                   the other answers that say something went wrong; it is given `status`, `message` and `path`.
+ *                   A client that does not ask for HTML (curl, a script) gets the plain text.
+ *     panics        a handler that panics is a 500, and the error page
+ *     a log         a line for each request on standard error, unless `log` is false
+ *     settings      app.serve(settings) reads `server.host`, `server.port` and `server.secret` from a `Settings`
+ *                   of `std.toml`, so they come from a file, the environment or the command line
+ *     https         app.secure("site.crt", "site.key")? has the site answer over TLS: the certificate (with those
+ *                   of whoever signed it) and its private key, as two files of PEM. The options
+ *                   `server.certificate` and `server.key` do the same through `app.serve(settings)`.
+ *                   The session cookie then travels over https only.
+ *     sessions      app.session(req) is what the site remembers of one browser, names and texts, kept in a
+ *                   cookie the site signs: `session["user"] = "ada"`, `session["user"] → str?`. The browser
+ *                   holds the values and can read them, and cannot change them. Set `app.secret` (or the
+ *                   option `server.secret`) to a text no one can guess, or sessions end when the program does.
+ *     other sites   a request that changes something (POST, PUT, PATCH, DELETE) and comes from a page of
+ *                   another site is refused with 403, so a form elsewhere cannot act for one who is signed in
+ *                   here. The browser says where a request comes from; a script, which says nothing, is let
+ *                   through. `app.trust("https://other.example")` lets a site through.
+ *
+ * Handlers and middleware are those of `std.http`: `Request → Response`, and a function from a handler to a
+ * handler. `app.handle(Request.of("GET", "/"))` answers a request without a server, which is how a site is tested.
+ *
+ * Not here yet: signing in with an identity provider.
+ */
+
+import std.concurrent
+import std.crypto
+import std.fs
+import std.http
+import std.net
+import std.process
+import std.template
+import std.time
+import std.toml
+import std.url
+import std.value
+
+/** The template that, when the site has it, is the page for an answer that says something went wrong. */
+pub let ERROR_PAGE = "error.html"
+
+/** The name under which a request keeps its session once a handler has changed it. */
+let CHANGED = "web.session"
+/** The name, inside a session, of the moment it ends, in milliseconds since 1970. */
+let UNTIL = "_until"
+
+/**
+ * What a site remembers of one browser: names and their texts. It is read from the cookie the request
+ * brought, and what a handler changes is sent back with the answer, signed with the site's secret.
+ * The whole of it travels with every request, so it is for a few short values (who is signed in, a
+ * language, the last thing looked at) and not for data: a browser takes a cookie of some 4000 bytes.
+ * The one who holds the cookie can read it, so nothing goes in that they may not know.
+ *
+ *     let session = app.session(req)
+ *     session["user"] = "ada"           and the answer carries the cookie
+ *     session["user"] ?? "nobody"       on a later request
+ *     session.clear()                   signing out
+ */
+pub class Session(request: Request, values: Query)
+    /**
+     * The value under a name.
+     *
+     * nil: the session has no such name.
+     */
+    pub fn [](name: str) → str?
+        → values[name]
+
+    /** Sets a value, which the browser is given with the answer to this request. */
+    pub fn []=(name: str, value: str)
+        values.set(name, value)
+        changed()
+
+    /** True if the session has the name. */
+    pub fn has(name: str) → bool
+        → values.has(name)
+
+    /** Takes a name out of the session. */
+    pub fn remove(name: str)
+        values.remove(name)
+        changed()
+
+    /** Takes everything out, and has the browser forget the cookie: signing out. */
+    pub fn clear()
+        for name in values.names()
+            values.remove(name)
+        changed()
+
+    /** The names the session has. */
+    pub fn names() → [str]
+        → [n for n in values.names() if n ≠ UNTIL]
+
+    /** True if the session holds nothing. */
+    pub fn isEmpty → bool
+        → names().length == 0
+
+    fn changed()
+        values.remove(UNTIL)
+        request.keep(CHANGED, values.toString())
+
+/**
+ * Where a directory of the site is: as it is written, if that is a directory from where the program is run
+ * (or the path is whole), and else of that name beside the program's own file.
+ *
+ * nil: it is in neither place.
+ */
+pub fn located(directory: str) → str?
+    if isDir(directory)
+        → directory
+    let beside = executablePath() ?▷ joinPath(parentDir(_), directory) ?? → nil
+    → if isDir(beside) then beside else nil
+
+/**
+ * A web application: its routes, its pages, and the server that answers with them.
+ *
+ * `name` is what its lines on standard error begin with. Set `log` to false for no line for each request,
+ * `maxBody` for the largest body, in bytes, a request may bring (10 MB as it stands), and `reload` to have
+ * the directories of pages read again for every page, so that a change to one shows without a restart.
+ */
+pub class App(pub name: str)
+    /** The routes. What `get`, `post` and the others below add to. */
+    pub let router: Router = Router()
+    /** The pages. What `template` and `templatesFrom` add to, and where helpers are given: `app.templates.helper(…)`. */
+    pub let templates: Templates = Templates()
+    pub var log: bool = true
+    pub var maxBody: int = 10485760
+    pub var reload: bool = false
+    /**
+     * The key that sessions are signed with. As it stands it is made anew each time the program starts,
+     * so that every session ends when the program does; a site that is to keep them sets a text of its own,
+     * at least 32 characters that no one can guess (`Secret.token()` makes one), and keeps it out of its source.
+     */
+    pub var secret: str = Secret.token()
+    /** How long a session lasts after it was last changed, in seconds: 14 days as it stands. */
+    pub var sessionSeconds: int = 1209600
+    /** The name of the cookie that holds the session. */
+    pub var sessionCookie: str = "session"
+    /** True if the session cookie is to travel over https only: set it where the site is reached by https. */
+    pub var secureCookies: bool = false
+    var trusted: [str] = []
+    var identity: TlsIdentity? = nil
+    var sources: [str] = []
+    let turn: Mutex = Mutex()
+    var server: Server? = nil
+
+    // ── Routes: the router's own, so that a site is written against one object ──
+
+    /** Adds a route for GET. In a pattern `:name` is one piece of the path and `*name` all the rest. */
+    pub fn get(pattern: str, handler: Handler)
+        router.get(pattern, handler)
+
+    /** Adds a route for POST. */
+    pub fn post(pattern: str, handler: Handler)
+        router.post(pattern, handler)
+
+    /** Adds a route for PUT. */
+    pub fn put(pattern: str, handler: Handler)
+        router.put(pattern, handler)
+
+    /** Adds a route for PATCH. */
+    pub fn patch(pattern: str, handler: Handler)
+        router.patch(pattern, handler)
+
+    /** Adds a route for DELETE. */
+    pub fn delete(pattern: str, handler: Handler)
+        router.delete(pattern, handler)
+
+    /** Puts middleware around every route. It runs inside the log, the error pages and the catching of panics. */
+    pub fn use(middleware: Middleware)
+        router.use(middleware)
+
+    /** A router for the routes under a prefix, with middleware of its own: `let api = app.group("/api")`. */
+    pub fn group(under: str) → Router
+        → router.group(under)
+
+    /** Answers GET under a prefix with the files of a directory, which is found as `located` finds it. */
+    pub fn files(under: str, directory: str)
+        router.files(under, located(directory) ?? directory)
+
+    // ── Pages ─────────────────────────────────────────────────────────────────
+
+    /**
+     * Adds every file under a directory as a page, each under its path from the directory (`layout.html`,
+     * `mail/welcome.txt`), and gives how many there were. A name that ends in `.html` has its values escaped,
+     * and one page can `extends` or `include` another by name. The directory is found as `located` finds it.
+     * The pages are read now and kept; with `reload` set they are read again for every page.
+     *
+     * Err: the directory is neither where the program is run nor beside the program, or a file in it is
+     *   not a template; the message names the file and the line.
+     * aka: loadTemplates, views
+     */
+    pub fn templatesFrom(directory: str) → Result<int>
+        let found = located(directory) ?? → Err("web: there is no directory '{directory}' of pages in {cwd()} or beside the program")
+        sources.push(found)
+        → templates.load(found)
+
+    /**
+     * Adds a page that the program holds as text, for a site that is to be one file and no more.
+     *
+     * Err: the text is not a template; the message names the line.
+     */
+    pub fn template(name: str, text: str) → Result<bool>
+        → templates.add(name, text)
+
+    /** The directories of pages read again, one task at a time, and then the template written out. */
+    fn reread(name: str, data: Value) → Result<str>
+        turn.lock()
+        defer turn.unlock()
+        for directory in sources
+            templates.load(directory)?
+        → templates.render(name, data)
+
+    fn written(name: str, data: Value) → Result<str>
+        → if reload then reread(name, data) else templates.render(name, data)
+
+    /**
+     * A page as the answer: the template of that name written out with the data. Where it cannot be written
+     * (no such template, or a mistake in it) the answer is 500, and standard error says why.
+     *
+     * aka: render, view
+     */
+    pub fn page(name: str, data: Value, status: int = 200) → Response
+        match written(name, data)
+            Ok(html): → Response.html(html, status)
+            Err(e):
+                eprintln("{self.name}: the page {name} was not written: {e}")
+                → Response.error(500)
+
+    /** An answer that went wrong, as the error page where the one who asked reads HTML and the site has the page. */
+    fn explained(inner: Handler, request: Request) → Response
+        let response = inner(request)
+        let plain = (response.header("Content-Type") ?? "").startsWith("text/plain")
+        let wanted = (request.header("Accept") ?? "").contains("text/html")
+        if response.status < 400 ∨ ¬plain ∨ ¬wanted ∨ ¬templates.has(ERROR_PAGE)
+            → response
+        let data = Map(["status": Int(response.status), "message": Str(response.text.trim()), "path": Str(request.path)])
+        match written(ERROR_PAGE, data)
+            Ok(html):
+                response.body = html
+                → response.with("Content-Type", "text/html; charset=utf-8")
+            Err(e):
+                eprintln("{self.name}: the page {ERROR_PAGE} was not written: {e}")
+                → response
+
+    // ── Sessions ──────────────────────────────────────────────────────────────
+
+    /**
+     * The session of the browser that sent a request: what earlier answers put there, or an empty one
+     * where the request brought no cookie, or one that this site did not sign, or one that has run out.
+     *
+     * aka: getSession, cookies, state
+     */
+    pub fn session(request: Request) → Session
+        if let now = request.value(CHANGED)
+            → Session(request, Query.parse(now))
+        → Session(request, Query.parse(carried(request.cookie(sessionCookie) ?? "") ?? ""))
+
+    /** What a session cookie holds, if this site signed it and it has not run out. */
+    fn carried(cookie: str) → str?
+        let dot = cookie.lastIndexOf(".")
+        if dot < 0 ∨ ¬Hmac.verify(secret, cookie.slice(0, dot), cookie.slice(dot + 1))
+            → nil
+        let content = cookie.slice(0, dot)
+        → if (Query.parse(content).int(UNTIL) ?? 0) > nowMs() then content else nil
+
+    /** The answer with the session cookie, where the handler changed the session. */
+    fn remembered(inner: Handler, request: Request) → Response
+        let response = inner(request)
+        let content = request.value(CHANGED) ?? → response
+        if content == ""
+            → response.cookie(Cookie(sessionCookie, "", maxAge: 0, secure: secureCookies))
+        let values = Query.parse(content)
+        values.set(UNTIL, "{nowMs() + sessionSeconds * 1000}")
+        let lasting = values.toString()
+        let signed = "{lasting}.{Hmac.sha256Url(secret, lasting)}"
+        → response.cookie(Cookie(sessionCookie, signed, maxAge: sessionSeconds, secure: secureCookies))
+
+    // ── Other sites ───────────────────────────────────────────────────────────
+
+    /**
+     * Lets requests that change something through from the pages of another site: `app.trust("https://admin.example.com")`.
+     * The origin is written as a browser sends it, a scheme and a host and the port if it is not the usual one.
+     */
+    pub fn trust(origin: str)
+        trusted.push(origin.removeSuffix("/"))
+
+    /** True if a request would change something and comes from a page of a site that is not this one nor trusted. */
+    fn foreign(request: Request) → bool
+        let origin = request.header("Origin") ?? ""
+        if request.method ∈ ["GET", "HEAD", "OPTIONS"] ∨ origin ∈ trusted
+            → false
+        if let from = request.header("Sec-Fetch-Site")
+            → from ∉ ["same-origin", "none"]
+        // An older browser says only where the page was; a script says neither, and holds no one's cookies.
+        let page = Url.parse(origin) ?? → origin ≠ ""
+        → page.authority ≠ (request.header("Host") ?? "")
+
+    fn guarded(inner: Handler, request: Request) → Response
+        → if foreign(request) then Response.error(403, "this request comes from another site") else inner(request)
+
+    /**
+     * The answer to a request, as the server would give it: through the log, the session, the error pages,
+     * the refusal of other sites, the catching of panics, and then the routes. This is the application as a
+     * `Handler`, and how a test asks it.
+     */
+    pub fn handle(request: Request) → Response
+        let routes: Handler = recovered(router.handle)
+        let own: Handler = r → guarded(routes, r)
+        let pages: Handler = r → explained(own, r)
+        let sessions: Handler = r → remembered(pages, r)
+        → if log then logged(sessions)(request) else sessions(request)
+
+    // ── Serving ───────────────────────────────────────────────────────────────
+
+    /**
+     * Listens and answers in a task of its own, and returns at once with the port. Port 0 takes a free one.
+     * `host` is "127.0.0.1" for this machine only and "0.0.0.0" for every network it is on.
+     *
+     * Err: the port cannot be listened on.
+     */
+    pub fn start(host: str, port: int) → Result<int, NetError>
+        let s = Server(self.handle)
+        s.maxBody = maxBody
+        s.identity = identity
+        server = s
+        → s.start(host, port)
+
+    /**
+     * Listens, says where on standard output, and answers until `stop` is called. Gives the port.
+     *
+     * Err: the port cannot be listened on.
+     * aka: listen
+     */
+    pub fn run(host: str, port: int) → Result<int, NetError>
+        let bound = start(host, port)?
+        println("{name}: listening on {if identity == nil then "http" else "https"}://{host}:{bound}")
+        wait()
+        → Ok(bound)
+
+    /**
+     * `run` at the address the settings give: the options `server.host` and `server.port`, where the
+     * settings have them, and 127.0.0.1 and 8080 where they do not. An option `server.secret` that is not
+     * empty becomes the `secret` that sessions are signed with, and `server.certificate` with `server.key`,
+     * two files, make the site answer over https, as `secure` does. A program lists the two in its
+     * defaults, and they are then set by its file, its environment and `--server.port 9090`.
+     *
+     * Err: the port cannot be listened on, or the certificate and its key cannot be read.
+     */
+    pub fn serve(settings: Settings) → Result<int, NetError>
+        let host = if settings.has("server.host") then settings.text("server.host") else "127.0.0.1"
+        let port = if settings.has("server.port") then settings.int("server.port") else 8080
+        let key = if settings.has("server.secret") then settings.text("server.secret") else ""
+        if key ≠ ""
+            secret = key
+        let certificate = if settings.has("server.certificate") then settings.text("server.certificate") else ""
+        if certificate ≠ ""
+            secure(certificate, if settings.has("server.key") then settings.text("server.key") else "")?
+        → run(host, port)
+
+    /**
+     * Has the site answer over https, and nothing else, from the next `start`: the files hold the
+     * certificate, followed by those of whoever signed it (the "full chain" an authority hands out), and
+     * its private key, as PEM. The session cookie is then sent over https only. For development a
+     * certificate of one's own making will do, which a client accepts by `trust:` or `pin:` (`std.net`),
+     * and a browser after a warning:
+     *
+     *     openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 365 \
+     *         -subj /CN=localhost -addext subjectAltName=DNS:localhost -keyout site.key -out site.crt
+     *
+     * Err: a file cannot be read, is not PEM of its kind, or the key is not the certificate's.
+     * aka: tls, https, ssl, certificate
+     */
+    pub fn secure(certificateFile: str, keyFile: str) → Result<bool, NetError>
+        identity = TlsIdentity.load(certificateFile, keyFile)?
+        secureCookies = true
+        → Ok(true)
+
+    /** Stops taking connections. The answers under way are still given. */
+    pub fn stop()
+        server?.stop()
+
+    /** Returns when the server has stopped; at once if it was never started. */
+    pub fn wait()
+        server?.wait()
+
+    /**
+     * The port being listened on.
+     *
+     * nil: the application is not serving.
+     */
+    pub fn port → int?
+        → server ?▷ _.port

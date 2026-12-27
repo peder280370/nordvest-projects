@@ -9,6 +9,7 @@
  *     tracer --model teapot.obj           a Wavefront OBJ file, on a floor under a lamp
  *     tracer knot --sky evening.png       a picture wrapped round the scene as its sky
  *     tracer --list                       the scenes there are
+ *     tracer --help                       the options
  */
 
 import tracer.options
@@ -26,7 +27,7 @@ import std.fs
 fn fail(message: str, status: int)
     eprintln("tracer: {message}")
     if status == 2
-        eprintln("usage: tracer [scene] [--size WxH] [--samples n] [--exposure x] [--denoise] [--model file.obj] [--sky file.png] [-o file.png] [--list]")
+        eprint(Options.usage())
     exit(status)
 
 /** One of the scenes by name, or the model in the file that the options name. */
@@ -46,6 +47,9 @@ fn main()
     let options = Options.parse(args())
     if let problem = options.problem
         fail(problem, 2)
+    if options.help
+        print(Options.usage())
+        return
     if options.list
         println(sceneNames().join("\n"))
         return

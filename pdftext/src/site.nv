@@ -1,0 +1,101 @@
+/**
+ * pdftext in a browser: a page that takes a PDF file and shows the text of its pages.
+ *
+ *     let app = site("templates", false)?     the routes and the pages, ready to serve
+ *     app.serve(settings)?                    listens where `server.host` and `server.port` say
+ *     app.handle(Request.of("GET", "/"))      or one answer, for a test
+ *
+ *     GET  /            the form
+ *     POST /text        the file of the form's field `document`, as a page
+ *     POST /api/text    the same file, as JSON: name, version, pageCount, title, author, pages
+ *     GET  /static/…    the files of `static/`, which the pages name: the stylesheet and the picture
+ *
+ * The pages are the files of `templates/`, written in the templates of `std.template`:
+ *
+ *     layout.html   what every page stands in
+ *     index.html    the form that takes a file; `problem` is what was wrong with the last one, `origin` where the
+ *                   site is, `recent` the names of the files this browser sent before
+ *     text.html     what a file holds: `name`, `version`, `pageCount`, `title`, `author` and `pages`
+ *     error.html    an answer that went wrong: `status`, `message`, `path`
+ *
+ * A file is read from the request and forgotten with it. The names of the last five are kept in the
+ * browser's session, a cookie the site signs, and nowhere on the server.
+ */
+
+import pdf
+import web
+import std.http
+import std.value
+
+/** The largest file the site takes, in bytes. */
+let LARGEST = 52428800
+
+/** One page of a document as the site shows it: its number from 1 and its text, or the `problem` in reading it. */
+fn pageOf(doc: Pdf, index: int) → Value
+    match doc.pageText(index)
+        Ok(text): → Map(["number": Int(index + 1), "text": Str(text)])
+        Err(e): → Map(["number": Int(index + 1), "text": Str(""), "problem": Str("{e}")])
+
+/** A document as the site shows it. */
+fn described(doc: Pdf, name: str) → Value
+    let pages = [pageOf(doc, i) for i in [0, doc.pageCount[]
+    → Map(["name": Str(name), "version": Str(doc.version), "pageCount": Int(doc.pageCount),
+        "title": Str(doc.title), "author": Str(doc.author), "pages": List(pages)])
+
+/** The document that a request brings in the field `document` of its form, described. */
+fn uploaded(req: Request) → Result<Value>
+    let part = req.file("document") ?? → Err("choose a PDF file to read")
+    if part.content == ""
+        → Err("choose a PDF file to read")
+    let doc = Pdf.parse(part.bytes)?
+    → Ok(described(doc, part.filename ?? "document.pdf"))
+
+/** The handlers of the site. They need the application for its pages. */
+class Site(app: App)
+    /** The names of the files this browser sent before, the latest first: its session holds them, and no file. */
+    fn recent(req: Request) → [str]
+        → [name for name in (app.session(req)["recent"] ?? "").split("\n") if name ≠ ""]
+
+    fn form(req: Request, problem: str, status: int) → Response
+        let names = List([Str(name) for name in recent(req)])
+        let origin = Str("http://{req.header("Host") ?? "localhost:8080"}")
+        → app.page("index.html", Map(["origin": origin, "problem": Str(problem), "recent": names]), status)
+
+    fn index(req: Request) → Response
+        → form(req, "", 200)
+
+    fn read(req: Request, document: Value) → Response
+        let name = document.strAt("name") ?? ""
+        let names = [name] + [n for n in recent(req) if n ≠ name]
+        app.session(req)["recent"] = names.take(5).join("\n")
+        → app.page("text.html", document)
+
+    fn text(req: Request) → Response
+        match uploaded(req)
+            Ok(document): → read(req, document)
+            Err(e): → form(req, "{e}", 422)
+
+    fn api(req: Request) → Response
+        match uploaded(req)
+            Ok(document): → Response.json(document)
+            Err(e): → Response.json(Map(["error": Str("{e}")]), 422)
+
+/**
+ * The site: its pages and its routes, not yet listening. The pages are the files of the directory
+ * `templates`, which is looked for from where the program is run and then beside the program,
+ * as `static` is, whose files the pages name.
+ * With `reload` they are read again for every page, so that a change shows without a restart.
+ *
+ * Err: the directory is in neither place, or one of its files is not a template; the message says which.
+ */
+pub fn site(templates: str, reload: bool) → Result<App>
+    let app = App("pdftext")
+    app.maxBody = LARGEST
+    app.reload = reload
+    app.templatesFrom(templates)?
+    app.files("/static", "static")
+    let pages = Site(app)
+    app.get("/", pages.index)
+    app.post("/text", pages.text)
+    app.post("/api/text", pages.api)
+    → Ok(app)

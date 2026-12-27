@@ -1,0 +1,102 @@
+import pdftext.site
+import web
+import std.http
+import std.fs
+import std.test
+
+/** The body a browser sends for the form of the first page, with the file at `path` in it. */
+fn form(path: str, boundary: str) → str
+    let head = "--{boundary}\r\nContent-Disposition: form-data; name=\"document\"; filename=\"{fileName(path)}\"\r\nContent-Type: application/pdf\r\n\r\n"
+    → head + (readText(path) ?? "") + "\r\n--{boundary}--\r\n"
+
+/** A request that sends a file to the site, as a browser does or as a script does. */
+fn sending(target: str, path: str, browser: bool) → Request
+    let headers = ["Content-Type": "multipart/form-data; boundary=x7x", "Accept": if browser then "text/html" else "*/*"]
+    → Request.of("POST", target, form(path, "x7x"), headers)
+
+/** The site, without a line on standard error for each request. */
+fn quiet() → App
+    let app = site("templates", false) ?? → App("no site")
+    app.log = false
+    → app
+
+@test
+fn theFirstPageIsTheForm()
+    let answer = quiet().handle(Request.of("GET", "/", headers: ["Host": "example.com:9000"]))
+    assertEq(answer.status, 200)
+    assertTrue(answer.text.contains("<form method=\"post\" action=\"/text\" enctype=\"multipart/form-data\">"))
+    assertTrue(answer.text.contains("curl -F document=@paper.pdf http://example.com:9000/api/text"))
+
+@test
+fn aFileIsShownAsItsText()
+    let answer = quiet().handle(sending("/text", "tests/files/printed.pdf", true))
+    assertEq(answer.status, 200)
+    assertTrue(answer.text.contains("<h2>printed.pdf</h2>"))
+    assertTrue(answer.text.contains("PDF 1.3, 1 page"))
+    assertTrue(answer.text.contains("<pre>Hello from a real PDF.\nSecond line with some more words."))
+
+@test
+fn aScriptGetsJson()
+    let answer = quiet().handle(sending("/api/text", "tests/files/printed.pdf", false))
+    assertEq(answer.status, 200)
+    let document = answer.json() ?? → fail("the answer is not JSON")
+    assertEq(document.strAt("name") ?? "", "printed.pdf")
+    assertEq(document.intAt("pageCount") ?? 0, 1)
+    assertTrue((document.strAt("pages.0.text") ?? "").startsWith("Hello from a real PDF.\n"))
+
+@test
+fn whatIsNoPdfIsSaidOnTheForm()
+    let answer = quiet().handle(sending("/text", "nv.pkg", true))
+    assertEq(answer.status, 422)
+    assertTrue(answer.text.contains("<p class=\"problem\">pdf: not a PDF file: there is no %PDF- at its start</p>"))
+    assertTrue(answer.text.contains("<form "))
+    let told = quiet().handle(sending("/api/text", "nv.pkg", false))
+    assertEq(told.text, "\{\"error\":\"pdf: not a PDF file: there is no %PDF- at its start\"}")
+
+@test
+fn aFormWithoutAFileIsSaidToo()
+    let answer = quiet().handle(Request.of("POST", "/api/text", "a=1", ["Content-Type": "application/x-www-form-urlencoded"]))
+    assertEq(answer.status, 422)
+    assertEq(answer.text, "\{\"error\":\"choose a PDF file to read\"}")
+
+@test
+fn anAddressThatIsNotThereIsTheErrorPage()
+    let answer = quiet().handle(Request.of("GET", "/nowhere", headers: ["Accept": "text/html"]))
+    assertEq(answer.status, 404)
+    assertTrue(answer.text.contains("<h2>404</h2>") ∧ answer.text.contains("Back to the start"))
+
+@test
+fn pagesThatAreNowhereAreSaid()
+    let problem = "{site("no-such-pages", false).error() ?? "found"}"
+    assertTrue(problem.startsWith("web: there is no directory 'no-such-pages' of pages in "))
+
+@test
+fn whatThePagesNameIsServed()
+    let app = quiet()
+    assertTrue(app.handle(Request.of("GET", "/")).text.contains("<link rel=\"stylesheet\" href=\"/static/style.css\">"))
+    let sheet = app.handle(Request.of("GET", "/static/style.css"))
+    assertEq(sheet.header("Content-Type") ?? "", "text/css; charset=utf-8")
+    assertEq(sheet.text, readText("static/style.css") ?? "")
+    let picture = app.handle(Request.of("GET", "/static/logo.png"))
+    assertEq(picture.header("Content-Type") ?? "", "image/png")
+    assertEq(picture.size, sizeOf("static/logo.png"))
+    let again = app.handle(Request.of("GET", "/static/logo.png", headers: ["If-None-Match": picture.header("ETag") ?? ""]))
+    assertEq(again.status, 304)
+    assertEq(app.handle(Request.of("GET", "/static/../nv.pkg")).status, 404)
+
+@test
+fn theNamesOfWhatWasReadAreRememberedInTheSession()
+    let app = quiet()
+    let read = app.handle(sending("/text", "tests/files/printed.pdf", true))
+    let cookie = (read.header("Set-Cookie") ?? "").split(";")[0]
+    assertTrue(cookie.startsWith("session=recent%3Dprinted.pdf"))
+    let form = app.handle(Request.of("GET", "/", headers: ["Cookie": cookie]))
+    assertTrue(form.text.contains("Read here before: printed.pdf</p>"))
+    assertTrue(¬app.handle(Request.of("GET", "/")).text.contains("Read here before"))
+    assertTrue(app.handle(sending("/text", "nv.pkg", true)).header("Set-Cookie") == nil)
+
+@test
+fn aFormOnAnotherSiteCannotSendAFile()
+    let request = sending("/text", "tests/files/printed.pdf", true)
+    request.headers.set("Sec-Fetch-Site", "cross-site")
+    assertEq(quiet().handle(request).status, 403)

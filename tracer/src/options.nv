@@ -1,3 +1,25 @@
+import std.toml
+
+/** The options of tracer with what each is when it is not given. The comment above one is its line in `--help`. */
+let DEFAULTS = r"""
+# The width and height of the picture
+size = "1280x720"
+# Paths traced for each point: more is less noise
+samples = 256
+# Above 1 the picture is brighter, below it darker
+exposure = 1.0
+# Smooth the noise away
+denoise = false
+# A Wavefront OBJ file to render in place of a scene
+model = ""
+# A PNG file to wrap round the scene as its sky
+sky = ""
+# The PNG file to write; the scene's name if none is given
+output = ""
+# Print the scenes there are
+list = false
+"""
+
 /** What the command line of tracer asks for. */
 pub class Options(pub scene: str, pub width: int, pub height: int, pub samples: int, pub output: str,
                   pub exposure: float, pub list: bool, pub problem: str?)
@@ -7,6 +29,8 @@ pub class Options(pub scene: str, pub width: int, pub height: int, pub samples: 
     pub var model: str? = nil
     /** A PNG file to wrap round the scene as its sky. */
     pub var sky: str? = nil
+    /** True if `--help` was among the arguments. */
+    pub var help: bool = false
 
     /** Part `index` of `1280x720`: 0 is the width, 1 the height. nil if the text is not two numbers above 0. */
     static fn part(text: str, index: int) → int?
@@ -14,6 +38,28 @@ pub class Options(pub scene: str, pub width: int, pub height: int, pub samples: 
         if parts.length ≠ 2 ∨ ∃ p ∈ parts: (p.toInt() ?? 0) < 1
             → nil
         → parts[index].toInt()
+
+    /** The options there are, a line each, as `--help` prints them. */
+    pub static fn usage() → str
+        → "usage: tracer [scene] [options]\n" + Options.settings().usage()
+
+    /** The options with their defaults, and `-o` for `--output`. */
+    static fn settings() → Settings
+        let settings = Settings.of(DEFAULTS)!
+        settings.short("o", "output")
+        → settings
+
+    /** What is wrong with the values given, if anything: Settings has seen to their kinds, and this to what they may be. */
+    static fn wrong(settings: Settings, scenes: [str]) → str?
+        if len(scenes) > 1
+            → "one scene at a time: {scenes[0]} and {scenes[1]} were both given"
+        if settings.int("samples") < 1
+            → "--samples takes a number of paths, 1 or more"
+        if Options.part(settings.text("size"), 0) == nil
+            → "--size takes a width and a height, as in 1280x720"
+        if settings.float("exposure") ≤ 0.0
+            → "--exposure takes a number above 0"
+        → nil
 
     /** The options that the arguments spell; `problem` says what is wrong with them, if anything. */
     pub static fn parse(arguments: [str]) → Options
@@ -28,62 +74,25 @@ pub class Options(pub scene: str, pub width: int, pub height: int, pub samples: 
         example Options.parse(["--model", "cup.obj"]).output == "cup.png"
         example Options.parse(["--model"]).problem ≠ nil
         example Options.parse(["--sky", "dusk.png"]).sky == "dusk.png"
+        example Options.parse(["--exposure", "2"]).exposure == 2.0
+        example Options.parse(["--samples=0"]).problem ≠ nil
         example Options.parse(["--fast"]).problem ≠ nil
         example Options.parse(["a", "b"]).problem ≠ nil
-        var scene = ""
-        var width = 1280
-        var height = 720
-        var samples = 256
-        var output = ""
-        var exposure = 1.0
-        var list = false
-        var problem: str? = nil
-        var denoise = false
-        var model: str? = nil
-        var sky: str? = nil
-        let rest = arguments.lazy()
-        for a in rest
-            match a
-                "--list": list = true
-                "--denoise": denoise = true
-                "--model":
-                    model = rest.next()
-                    if model == nil
-                        problem = "--model takes a Wavefront OBJ file"
-                "--sky":
-                    sky = rest.next()
-                    if sky == nil
-                        problem = "--sky takes a PNG file"
-                "--samples":
-                    samples = rest.next() ?▷ _.toInt() ?? 0
-                    if samples < 1
-                        problem = "--samples takes a number of paths, 1 or more"
-                "--size":
-                    let size = rest.next() ?? ""
-                    width = Options.part(size, 0) ?? 0
-                    height = Options.part(size, 1) ?? 0
-                    if width < 1
-                        problem = "--size takes a width and a height, as in 1280x720"
-                "--exposure":
-                    exposure = rest.next() ?▷ _.toFloat() ?? 0.0
-                    if exposure ≤ 0.0
-                        problem = "--exposure takes a number above 0"
-                "-o" | "--output": output = rest.next() ?? ""
-                _:
-                    if a.startsWith("-")
-                        problem = "there is no option {a}"
-                    else if scene ≠ ""
-                        problem = "one scene at a time: {scene} and {a} were both given"
-                    else
-                        scene = a
-        if scene == ""
-            scene = model ?▷ stem(_) ?? "spheres"
-        if output == ""
-            output = "{scene}.png"
-        let options = Options(scene, width, height, samples, output, exposure, list, problem)
-        options.denoise = denoise
-        options.model = model
-        options.sky = sky
+        example Options.parse(["--help"]).help
+        let settings = Options.settings()
+        let given = settings.args(arguments)
+        let scenes = given.value() ?? []
+        let problem = given.error() ?▷ "{_}" ?? Options.wrong(settings, scenes)
+        let model = settings.text("model")
+        let scene = scenes.first() ?? (if model == "" then "spheres" else stem(model))
+        let size = settings.text("size")
+        let output = if settings.text("output") == "" then "{scene}.png" else settings.text("output")
+        let options = Options(scene, Options.part(size, 0) ?? 0, Options.part(size, 1) ?? 0, settings.int("samples"), output,
+            settings.float("exposure"), settings.flag("list"), problem)
+        options.denoise = settings.flag("denoise")
+        options.model = if model == "" then nil else model
+        options.sky = if settings.text("sky") == "" then nil else settings.text("sky")
+        options.help = settings.helpAsked
         → options
 
 /** The name of a file without its folders and its ending. */

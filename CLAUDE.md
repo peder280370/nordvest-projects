@@ -14,7 +14,8 @@ working code.
 |---|---|---|---|
 | `flate` | library | deflate and inflate (RFC 1951), the zlib format (RFC 1950), Adler-32 | |
 | `pdf` | library | the text of the pages of a PDF file, for a small subset of the format | `flate` |
-| `pdftext` | program | prints the text of a PDF file | `pdf` |
+| `web` | library | a web application over `std.http`: routes, pages from templates, error pages, settings | |
+| `pdftext` | program | prints the text of a PDF file, or shows it in a browser (`--serve`) | `pdf`, `web` |
 | `tracer` | program | renders scenes on the graphics processor as PNG pictures | `flate` |
 
 The compiler's checkout is expected beside this one, at `../nordvest-lang`. Its `CLAUDE.md` has
@@ -37,11 +38,11 @@ nv fmt src/x.nv --check   # see "Conventions" before formatting anything
 nv explain <code>         # what an error code means
 nv api <module | symbol>  # the standard library
 nv example <words>        # a program known to run for a feature
-pdftext/tests/run.sh      # builds pdftext and runs it on a real PDF file
+pdftext/tests/run.sh      # builds pdftext, runs it on a real PDF file, and serves it to curl
 ```
 
 After a change, run `nv check` and `nv test` in the project and in the projects that depend on
-it (`flate` → `pdf` → `pdftext`, and `flate` → `tracer`), then `pdftext/tests/run.sh`. Run
+it (`flate` → `pdf` → `pdftext`, `web` → `pdftext`, and `flate` → `tracer`), then `pdftext/tests/run.sh`. Run
 `tracer`'s tests with `NV_GPU=off` as well. The proofs that must keep going
 through: `flate/src/adler.nv`, `pdf/src/parser.nv`, `pdf/src/filters.nv`.
 
@@ -76,7 +77,15 @@ What is in each:
   (`Font` and `CMap`: what the bytes of a string mean, and how wide the glyphs are), `matrix`
   (where a point lands on the page), `text` (the text a content stream shows), `pdf` (the
   class `Pdf` that a user of the library calls).
-- **pdftext**: `options` (the command line) and `main`.
+- **web**: one module, `web`: the class `App` (a `Router` and `Templates` of the standard
+  library, with pages read from a directory of templates and kept, error pages, the catching
+  of panics, a log, and `serve(settings)`).
+  It has sessions on a signed cookie (`app.session(req)`) and refuses requests from other sites
+  that would change something, and answers over https with a certificate (`app.secure`).
+  Signing in with an identity provider is not there yet.
+- **pdftext**: `options` (the command line), `main`, and for `--serve` `site` (the routes and
+  handlers, on an `App`) with its pages in `templates/*.html` and what they name (stylesheet, picture)
+  in `static/`, both found from the working directory and then beside the built program. A page is changed there, never in a string.
 - **tracer**: `vec`, `shapes`, `camera`, `picture`, `mesh` and `scene` describe a scene with
   classes; `tree` sorts the shapes into boxes within boxes; `Scene.pack` lays it all out in
   Buffers (`World`), the planes first and the rest leaf after leaf of the tree; `trace` is the
@@ -141,4 +150,4 @@ What is in each:
   --released` builds with the tags, as a machine with one project checked out would. A release
   is a new `version` in the project's `nv.pkg` and that tag on the commit; a project that needs
   it then raises the version on its line and runs `nv pkg install`. `flate` and `pdf` are at
-  0.2.0 and tagged; `tracer` has no tag yet. None states a `license` yet.
+  0.2.0 and tagged; `tracer` and `web` have no tag yet, and `pdftext` names `web` by path until it has. None states a `license` yet.

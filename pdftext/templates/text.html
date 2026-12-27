@@ -1,0 +1,15 @@
+{{ extends "layout.html" }}
+{{ block title }}{{ name }} · pdftext{{ end }}
+{{ block body }}
+<h2>{{ name }}</h2>
+<p class="about">PDF {{ version }}, {{ pageCount }} {{ if pageCount == 1 then "page" else "pages" }}{{ if title }}, “{{ title }}”{{ end }}{{ if author }}, by {{ author }}{{ end }}</p>
+{{ for page in pages }}
+<h3>Page {{ page.number }}</h3>
+{{ if page.problem }}
+<p class="problem">{{ page.problem }}</p>
+{{ else }}
+<pre>{{ page.text }}</pre>
+{{ end }}
+{{ end }}
+<p><a href="/">Another file</a></p>
+{{ end }}

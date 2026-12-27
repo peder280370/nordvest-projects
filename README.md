@@ -11,7 +11,8 @@ language and its tools.
 |---|---|---|---|
 | [`flate`](flate) | library | Compression: deflate and inflate (RFC 1951), the zlib format, Adler-32 | |
 | [`pdf`](pdf) | library | Reads PDF files: the text of their pages, for a small subset of the format | `flate` |
-| [`pdftext`](pdftext) | program | Prints the text of a PDF file | `pdf` |
+| [`web`](web) | library | A web application over `std.http`: routes, pages from templates, error pages, settings | |
+| [`pdftext`](pdftext) | program | Prints the text of a PDF file, or shows it in a browser (`--serve`) | `pdf`, `web` |
 | [`tracer`](tracer) | program | Renders scenes on the graphics processor as PNG pictures | `flate` |
 
 Each project is a Nordvest package: a directory with an `nv.pkg`, its sources in `src/` and its
@@ -32,7 +33,7 @@ nv build                  # writes ./pdftext
 ```
 
 `tracer` is the other program (`nv build --release`, then `./tracer`; its
-[README](tracer) shows the pictures). In any of the four:
+[README](tracer) shows the pictures). In any of the five:
 
 ```
 nv check                  # compile errors, without building

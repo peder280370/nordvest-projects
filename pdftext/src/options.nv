@@ -1,36 +1,76 @@
+import std.toml
+
+/** The options of pdftext with what each is when it is not given. The comment above one is its line in `--help`. */
+let DEFAULTS = r"""
+# Only this page, counted from 1
+page = 0
+# A line "--- page n ---" before each page
+marks = false
+# The version, the page count, title and author, and no text
+info = false
+# Answer in a browser instead: a page that takes a PDF file and shows its text
+serve = false
+
+[server]
+# Where --serve listens: 127.0.0.1 for this machine only, 0.0.0.0 for every network it is on
+host = "127.0.0.1"
+# The port --serve listens on
+port = 8080
+# The directory of the pages --serve shows; looked for from here, then beside the program
+templates = "templates"
+# Read the pages again for each request, to see a change to one at once
+reload = false
+# The key that sessions are signed with; without one they end when the program does
+secret = ""
+# A file with the site's certificate (PEM), to answer over https; with server.key
+certificate = ""
+# A file with the private key of that certificate (PEM)
+key = ""
+"""
+
 /** What the command line of pdftext asks for. */
 pub class Options(pub path: str, pub page: int, pub marks: bool, pub info: bool, pub problem: str?)
+    /** True if `--help` was among the arguments. */
+    pub var help: bool = false
+    /** True if `--serve` was: the program is then a web site, and takes no file. */
+    pub var serve: bool = false
+    /** Every option as it was given, for what reads its own: the server reads `server.host` and `server.port`. */
+    pub var settings: Settings? = nil
+
+    /** The options there are, a line each, as `--help` prints them. */
+    pub static fn usage() → str
+        → "usage: pdftext [options] file.pdf\n       pdftext --serve [--server.port 8080]\n" + Settings.of(DEFAULTS)!.usage()
 
     /** The options that the arguments spell; `problem` says what is wrong with them, if anything. */
     pub static fn parse(arguments: [str]) → Options
         example Options.parse(["a.pdf"]).path == "a.pdf"
         example Options.parse(["--page", "3", "a.pdf"]).page == 3
+        example Options.parse(["--page=3", "a.pdf"]).page == 3
         example Options.parse(["--marks", "a.pdf"]).marks
         example Options.parse([]).problem ≠ nil
         example Options.parse(["--page", "x", "a.pdf"]).problem ≠ nil
         example Options.parse(["a.pdf", "b.pdf"]).problem ≠ nil
-        var path = ""
-        var page = 0
-        var marks = false
-        var info = false
-        var problem: str? = nil
-        let rest = arguments.lazy()
-        for a in rest
-            if a == "--marks"
-                marks = true
-            else if a == "--info"
-                info = true
-            else if a == "--page"
-                // The number is the next argument.
-                page = rest.next() ?▷ _.toInt() ?? 0
-            else if a.startsWith("--")
-                problem = "there is no option {a}"
-            else if path ≠ ""
-                problem = "one file at a time: {path} and {a} were both given"
-            else
-                path = a
-        if "--page" ∈ arguments ∧ page < 1
+        example Options.parse(["--serve"]).serve ∧ Options.parse(["--serve"]).problem == nil
+        example Options.parse(["--serve", "a.pdf"]).problem ≠ nil
+        example Options.parse(["--serve", "--server.port", "9090"]).settings!.int("server.port") == 9090
+        example Options.parse(["--help"]).help ∧ Options.parse(["--help"]).problem == nil
+        let settings = Settings.of(DEFAULTS)!
+        let given = settings.args(arguments)
+        let files = given.value() ?? []
+        let page = settings.int("page")
+        var problem: str? = given.error() ?▷ "{_}"
+        if problem ≠ nil ∨ settings.helpAsked
+            problem = problem
+        else if len(files) > 1
+            problem = "one file at a time: {files[0]} and {files[1]} were both given"
+        else if page < 1 ∧ ∃ a ∈ arguments: a.startsWith("--page")
             problem = "--page takes a page number, counted from 1"
-        if path == "" ∧ problem == nil
+        else if settings.flag("serve")
+            problem = if len(files) > 0 then "--serve takes no file: the page it serves asks for one" else nil
+        else if len(files) == 0
             problem = "no file was given"
-        → Options(path, page, marks, info, problem)
+        let options = Options(files.first() ?? "", page, settings.flag("marks"), settings.flag("info"), problem)
+        options.help = settings.helpAsked
+        options.serve = settings.flag("serve")
+        options.settings = settings
+        → options

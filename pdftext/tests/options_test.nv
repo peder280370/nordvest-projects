@@ -11,6 +11,31 @@ fn everyOptionAtOnce()
 
 @test
 fn whatIsWrongIsSaid()
-    assertEq(Options.parse(["--loud", "a.pdf"]).problem ?? "", "there is no option --loud")
-    assertEq(Options.parse(["--page"]).problem ?? "", "--page takes a page number, counted from 1")
+    assertEq(Options.parse(["--loud", "a.pdf"]).problem ?? "", "--loud: there is no option 'loud'")
+    assertEq(Options.parse(["--mark", "a.pdf"]).problem ?? "", "--mark: there is no option 'mark'; did you mean 'marks'?")
+    assertEq(Options.parse(["--page"]).problem ?? "", "--page needs a value")
+    assertEq(Options.parse(["--page", "two", "a.pdf"]).problem ?? "", "--page: 'page' takes an int (its default is 0), and 'two' is not one")
+    assertEq(Options.parse(["--page", "0", "a.pdf"]).problem ?? "", "--page takes a page number, counted from 1")
     assertEq(Options.parse([]).problem ?? "", "no file was given")
+
+@test
+fn theOptionsAreListed()
+    assertTrue(Options.parse(["--help"]).help)
+    let usage = Options.usage()
+    assertTrue(usage.startsWith("usage: pdftext [options] file.pdf\n       pdftext --serve [--server.port 8080]\n"))
+    // The columns are as wide as the longest option, so each line is asked for in its two halves.
+    let lines = ["--page <int>": "Only this page, counted from 1 (default 0)", "--marks": "A line \"--- page n ---\" before each page",
+        "--server.port <int>": "The port --serve listens on (default 8080)", "--server.reload": "Read the pages again for each request, to see a change to one at once",
+        "--help": "Show this text"]
+    ∀ line ∈ usage.lines().drop(2): line.startsWith("      --")
+    for (option, says) in lines
+        assertTrue(∃ line ∈ usage.lines(): line.startsWith("      {option} ") ∧ line.endsWith("  {says}"))
+
+@test
+fn servingTakesNoFile()
+    let o = Options.parse(["--serve", "--server.host", "0.0.0.0", "--server.port=9090"])
+    assertTrue(o.serve ∧ o.problem == nil)
+    assertEq(o.settings!.text("server.host"), "0.0.0.0")
+    assertEq(o.settings!.int("server.port"), 9090)
+    assertEq(Options.parse(["--serve", "a.pdf"]).problem ?? "", "--serve takes no file: the page it serves asks for one")
+    assertTrue(¬Options.parse(["a.pdf"]).serve)
