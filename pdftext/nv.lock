@@ -1,0 +1,3 @@
+# The packages of this build, written by `nv pkg install`. Not to be edited; kept with the sources.
+flate = { version = "0.2.0", git = "https://github.com/peder280370/nordvest-projects", dir = "flate", commit = "bb7d6104fe9efe57de856c8c97e02d7f83308b9f", hash = "sha256:3ff42f61e2c3924a74d41b9a6057f189911d220d33896eec96a2ef86a0bfec10" }
+pdf = { version = "0.2.0", git = "https://github.com/peder280370/nordvest-projects", dir = "pdf", commit = "bb7d6104fe9efe57de856c8c97e02d7f83308b9f", hash = "sha256:29a41f469c70dd47d31d0282f4dada9fb01be3734a01274c34722b3fa30d8a9a" }
