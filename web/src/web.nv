@@ -35,6 +35,12 @@
  *                   here. The browser says where a request comes from; a script, which says nothing, is let
  *                   through. `app.trust("https://other.example")` lets a site through.
  *
+ * A site is put together first and answers afterwards. Requests are answered by many tasks at once, so
+ * adding a route, a page or a trusted site after the first request is refused with a panic that says so.
+ * What the handlers of a site share and change among themselves (a counter, a table) is theirs to keep
+ * with a `Mutex` of `std.concurrent`; a session is kept in the browser's cookie, so of two requests of
+ * one browser that change it at the same moment, the later answer is the one that stays.
+ *
  * Handlers and middleware are those of `std.http`: `Request → Response`, and a function from a handler to a
  * handler. `app.handle(Request.of("GET", "/"))` answers a request without a server, which is how a site is tested.
  *
@@ -164,6 +170,16 @@ pub class App(pub name: str)
     var sources: [str] = []
     let turn: Mutex = Mutex()
     var server: Server? = nil
+    var answering: bool = false
+
+    /**
+     * A site is put together first and answers afterwards: requests are answered by many tasks at once,
+     * and what one of them changed while the others read it would be read wrongly. A change after the
+     * first request is a mistake in the program, and is said at once. (The routes say so themselves.)
+     */
+    fn settle(what: str)
+        if answering
+            panic("web: {what} after the site has begun to answer; a site is set up before its first request")
 
     // ── Routes: the router's own, so that a site is written against one object ──
 
@@ -212,6 +228,7 @@ pub class App(pub name: str)
      * aka: loadTemplates, views
      */
     pub fn templatesFrom(directory: str) → Result<int>
+        settle("a directory of pages was added ({directory})")
         let found = located(directory) ?? → Err("web: there is no directory '{directory}' of pages in {cwd()} or beside the program")
         sources.push(found)
         → templates.load(found)
@@ -222,6 +239,7 @@ pub class App(pub name: str)
      * Err: the text is not a template; the message names the line.
      */
     pub fn template(name: str, text: str) → Result<bool>
+        settle("a page was added ({name})")
         → templates.add(name, text)
 
     /** The directories of pages read again, one task at a time, and then the template written out. */
@@ -304,6 +322,7 @@ pub class App(pub name: str)
      * The origin is written as a browser sends it, a scheme and a host and the port if it is not the usual one.
      */
     pub fn trust(origin: str)
+        settle("a site was trusted ({origin})")
         trusted.push(origin.removeSuffix("/"))
 
     /** True if a request would change something and comes from a page of a site that is not this one nor trusted. */
@@ -326,6 +345,8 @@ pub class App(pub name: str)
      * `Handler`, and how a test asks it.
      */
     pub fn handle(request: Request) → Response
+        if ¬answering
+            answering = true
         let routes: Handler = recovered(router.handle)
         let own: Handler = r → guarded(routes, r)
         let pages: Handler = r → explained(own, r)

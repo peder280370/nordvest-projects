@@ -240,8 +240,20 @@ fn aRequestFromAnotherSiteThatWouldChangeSomethingIsRefused()
     assertEq(posted(app, ["Host": "site.example", "Origin": "null"]), 403)
     let looked = app.handle(Request.of("GET", "/look", headers: ["Sec-Fetch-Site": "cross-site", "Origin": "https://evil.example"]))
     assertEq(looked.status, 200)                                                                  // reading changes nothing
-    app.trust("https://admin.example/")
-    assertEq(posted(app, ["Host": "site.example", "Sec-Fetch-Site": "cross-site", "Origin": "https://admin.example"]), 200)
+    let trusting = counting()
+    trusting.trust("https://admin.example/")
+    assertEq(posted(trusting, ["Host": "site.example", "Sec-Fetch-Site": "cross-site", "Origin": "https://admin.example"]), 200)
+
+@test
+fn aSiteIsSetUpBeforeItAnswers()
+    let app = counting()
+    app.get("/late", req → Response.text("in time"))
+    assertEq(app.handle(Request.of("GET", "/late")).text, "in time")
+    assertTrue((panicMessage(() → app.get("/later", req → Response.text("too late"))) ?? "").startsWith("http: a route was added (GET /later) after the router has begun to answer"))
+    assertTrue((panicMessage(() → app.use(logged)) ?? "").startsWith("http: middleware was added after"))
+    assertTrue((panicMessage(() → app.trust("https://admin.example")) ?? "").startsWith("web: a site was trusted (https://admin.example) after the site has begun to answer"))
+    assertTrue((panicMessage(() → app.template("late.html", "late").isOk()) ?? "").startsWith("web: a page was added (late.html) after"))
+    assertEq(app.handle(Request.of("GET", "/later")).status, 404)
 
 // ── https ─────────────────────────────────────────────────────────────────────
 

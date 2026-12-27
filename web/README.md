@@ -37,6 +37,14 @@ The protocol, the router and the types are the standard library's: a handler is 
 
 A session is signed and not encrypted, and holds some 4000 bytes at most.
 
+## Many requests at once
+
+Every request is answered by a task of its own, so a site is put together first and answers
+afterwards: a route, a page or a trusted site added after the first request is refused with a panic
+that says so. What the handlers of a site share and change among themselves is theirs to keep with a
+`Mutex` of `std.concurrent`. A session is in the browser's cookie, so of two requests of one browser
+that change it at the same moment, the later answer is the one that stays.
+
 ## Who may ask
 
 Three modules, which a site that does not import them does not carry:
@@ -69,6 +77,7 @@ nothing shared between several servers.
 nv check
 nv test                 # tests/app_test.nv: pages, files, error pages, a panic, sessions, other sites, https, a site served and stopped
                         # tests/auth_test.nv: Basic, a provider played by the test, the sign-in routes and guards, access tokens
+                        # tests/concurrent_test.nv: a site asked by many at once, and a token checked from many tasks
 ```
 
 [`pdftext --serve`](../pdftext) is a site written with it.

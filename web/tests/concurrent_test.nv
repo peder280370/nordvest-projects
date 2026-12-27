@@ -1,0 +1,114 @@
+/**
+ * Tests of a site asked by many at once: every request is answered by a task of its own, so what the
+ * requests share is read and changed from several tasks at the same moment. Each task here checks every
+ * answer it gets; a wrong one is counted, and none may be.
+ */
+import web
+import web.auth.oauth
+import web.auth.signin
+import std.concurrent
+import std.http
+import std.jwt
+import std.test
+import std.value
+
+/** A key set, and a token it signed for alice, from https://id.example.com/realms/demo, in force until 2033. */
+let KEYS = r"""{"keys":[{"kty":"RSA","kid":"enc-1","use":"enc","n":"9TyY4TKE5hdKyNel3O0T-c2ZfBPqNnuhwIOHJPVGWfZQQIyYFvwJXdN7R2QY5VfNZoyHtd9QLKSfRTdEIjvzjDq32zKWj9mo9mWPCepHIsizeKS6oVo2iRFLbqSBflAzO8NWrGMlFGTRSM4jz_bHXyEdzBlpaBw3sx45tzpycmd0GJaNR-PGCPGCsDLknH8-jSRjOF1e18EjKs0ZeWg_YbYPKFA5xE7na8Dmcqnw85CpQodx8lBho2Ez93uxlOgtbNllUwySlvBj8ZsOUNZlZB632RHloh20_lzHf-QksmQ5jhjT1kX2XWmm004cw27THEtUY3-S5If2bQQ-4qAZ6w","e":"AQAB"},{"kty":"RSA","kid":"sig-1","use":"sig","alg":"RS256","n":"9TyY4TKE5hdKyNel3O0T-c2ZfBPqNnuhwIOHJPVGWfZQQIyYFvwJXdN7R2QY5VfNZoyHtd9QLKSfRTdEIjvzjDq32zKWj9mo9mWPCepHIsizeKS6oVo2iRFLbqSBflAzO8NWrGMlFGTRSM4jz_bHXyEdzBlpaBw3sx45tzpycmd0GJaNR-PGCPGCsDLknH8-jSRjOF1e18EjKs0ZeWg_YbYPKFA5xE7na8Dmcqnw85CpQodx8lBho2Ez93uxlOgtbNllUwySlvBj8ZsOUNZlZB632RHloh20_lzHf-QksmQ5jhjT1kX2XWmm004cw27THEtUY3-S5If2bQQ-4qAZ6w","e":"AQAB"}]}"""
+let ALICE = "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCIsImtpZCI6InNpZy0xIn0.eyJpc3MiOiJodHRwczovL2lkLmV4YW1wbGUuY29tL3JlYWxtcy9kZW1vIiwic3ViIjoiM2YxYy1hbGljZSIsImF1ZCI6WyJwZGZ0ZXh0IiwiYWNjb3VudCJdLCJleHAiOjIwMDAwMDAwMDAsIm5iZiI6MTcwMDAwMDAwMCwiaWF0IjoxNzAwMDAwMDAwLCJwcmVmZXJyZWRfdXNlcm5hbWUiOiJhbGljZSIsImVtYWlsIjoiYWxpY2VAZXhhbXBsZS5jb20iLCJyZWFsbV9hY2Nlc3MiOnsicm9sZXMiOlsicmVhZGVyIl19fQ.MOgt-kk41wH27NhwtN-H5V7INsUj-cNMjXvCtnrazZqhy-tg7Pc-QRPWplsp0zCmu-kwXBuiy1dYudsnyB56GbC8YlWqMDjf-PFcX_Om0J4VYHlYSbyG51UJgRbawmo6WN6rD9i2mpaW1y4UAVZfX9Kjmh79YXoIBp2xtc5fChwrdOZDoGE8K9un4voSv1ZkL5XA_EZREO1TyTr1Tbl38Ug7ug6G0YjmM2LR5kxHhWmlNFC7fMMSsdgKZ0lbBausrsW1w9DPVCQcXWqRPLkbQl1lDd_LmhKvpQ3fLZhqvYMwptpM5NT4dS4fNvhJpNBYyoZDjVUTzCTk2k9cfBh0Sw"
+let ISSUER = "https://id.example.com/realms/demo"
+
+let TASKS = 8
+let ROUNDS = 12
+
+/** What the handlers of the site share: a number that every request to /count raises, under a lock. */
+class Shared
+    var count: int = 0
+    let turn: Mutex = Mutex()
+
+    fn raised() → int
+        turn.lock()
+        defer turn.unlock()
+        count += 1
+        → count
+
+fn visit(app: App, req: Request) → Response
+    let session = app.session(req)
+    let visits = (session["visits"] ?▷ _.toInt() ?? 0) + 1
+    session["visits"] = "{visits}"
+    session["who"] = req.query["who"] ?? ""
+    → Response.text("{visits} {session["who"] ?? ""}")
+
+/** A site with a page, a session, a number that is shared, and an address for those with a token. */
+fn busy(shared: Shared, provider: Provider) → App
+    let app = App("test")
+    app.log = false
+    assertTrue(app.template("hello.html", r"<p>Hello, {{ name }}: {{ for n in numbers }}{{ n }} {{ end }}</p>").isOk())
+    let signIn = SignIn.on(app, Client(provider, "pdftext", "s3cret"))
+    app.get("/hello/:name", req → app.page("hello.html", Map(["name": Str(req.param("name") ?? ""), "numbers": List([Int(1), Int(2), Int(3)])])))
+    app.get("/visit", req → visit(app, req))
+    app.get("/count", req → Response.text("{shared.raised()}"))
+    app.get("/account", signIn.required(req → Response.text("the account of {signIn.user(req) ?▷ _.name ?? "?"}")))
+    → app
+
+fn textOf(answer: Result<Response>) → str
+    → (answer ?? → "no answer").text
+
+fn statusOf(answer: Result<Response>) → int
+    → (answer ?? → 0).status
+
+/** One round of one client: four requests, and how many of the answers were wrong. `cookie` is the session so far. */
+fn round(site: str, me: int, turn: int, cookie: str) → (int, str)
+    var wrong = 0
+    if textOf(Http.get("{site}/hello/task{me}")) ≠ "<p>Hello, task{me}: 1 2 3 </p>"
+        wrong += 1
+    let visited = Http.get("{site}/visit?who=task{me}", headers: ["Cookie": cookie]) ?? → (4, cookie)
+    if visited.text ≠ "{turn} task{me}"
+        wrong += 1
+    if textOf(Http.get("{site}/account", headers: ["Authorization": "Bearer {ALICE}"])) ≠ "the account of alice"
+        wrong += 1
+    if statusOf(Http.get("{site}/account", headers: ["Authorization": "Bearer {ALICE}x"])) ≠ 401
+        wrong += 1
+    if (textOf(Http.get("{site}/count")).toInt() ?? 0) < 1
+        wrong += 1
+    → (wrong, (visited.header("Set-Cookie") ?? "").split(";")[0])
+
+/** One client: its rounds one after the other, with its own session. How many answers were wrong. */
+fn client(site: str, me: int) → int
+    var wrong = 0
+    var cookie = ""
+    for turn in [1, ROUNDS]
+        let (missed, next) = round(site, me, turn, cookie)
+        wrong += missed
+        cookie = next
+    → wrong
+
+@test
+fn everyAnswerIsRightWhenManyAskAtOnce()
+    let shared = Shared()
+    let app = busy(shared, Provider(ISSUER, "", "", Jwks.parse(KEYS)!))
+    let port = app.start("127.0.0.1", 0) ?? → fail("the site did not start")
+    let tasks = [spawn client("http://127.0.0.1:{port}", me) for me in [0, TASKS[]
+    let wrong = ∑ t ∈ tasks: t.wait()
+    app.stop()
+    app.wait()
+    assertEq(wrong, 0)
+    assertEq(shared.count, TASKS * ROUNDS)
+
+/** Checks one token many times, and counts the answers that are not what `holds` says. */
+fn checker(provider: Provider, times: int, holds: bool) → int
+    → [i for i in [0, times[ if provider.checked(ALICE, "pdftext").isOk() ≠ holds].length
+
+@test
+fn aTokenIsCheckedFromManyTasksAtOnce()
+    // Remembered: one check of the signature, and the rest are looked up, under one lock.
+    let provider = Provider(ISSUER, "", "", Jwks.parse(KEYS)!)
+    let remembering = [spawn checker(provider, 500, true) for i in [0, TASKS[]
+    assertEq(∑ t ∈ remembering: t.wait(), 0)
+    // Not remembered: every check is of the signature, each task with numbers of its own.
+    provider.cacheSeconds = 0
+    let checking = [spawn checker(provider, 10, true) for i in [0, TASKS[]
+    assertEq(∑ t ∈ checking: t.wait(), 0)
+    // And a token that does not hold is refused by every one of them.
+    let other = Provider("https://id.example.com/realms/other", "", "", Jwks.parse(KEYS)!)
+    let refusing = [spawn checker(other, 10, false) for i in [0, TASKS[]
+    assertEq(∑ t ∈ refusing: t.wait(), 0)
