@@ -52,6 +52,7 @@ Each project is a package: a directory with an `nv.pkg`.
 ```
 pdf/
     nv.pkg              name, version, license, [dependencies] by path or from git
+    nv.local            checkouts to build from in place of what nv.pkg names: flate = { path = "../flate" }
     src/                the modules: src/fonts.nv is pdf.fonts, src/pdf.nv is pdf
     tests/              files with @test functions; no module of the package
 ```
@@ -126,7 +127,10 @@ What is in each:
 
 - `pdf` reads simple fonts as WinAnsiEncoding whatever they say, and gets nothing from fonts of
   two-byte codes without a ToUnicode map. Encrypted files are refused with an error.
-- The projects depend on each other by path, and each is tagged `<project>/v<version>` so that a
-  package elsewhere can depend on it from git (`nv pkg add pdf --git <url> --dir pdf`). A release
-  is a new `version` in the project's `nv.pkg` and that tag on the commit. None states a
+- The projects depend on each other from git, by the tag `<project>/v<version>` (as a package
+  elsewhere would: `nv pkg add pdf --git <url> --dir pdf`), and each `nv.local` puts the
+  directory beside it in place of the tag, so work on `flate` shows in `pdf` at once. `nv test
+  --released` builds with the tags, as a machine with one project checked out would. A release
+  is a new `version` in the project's `nv.pkg` and that tag on the commit; a project that needs
+  it then raises the version on its line and runs `nv pkg install`. None states a
   `license` yet.

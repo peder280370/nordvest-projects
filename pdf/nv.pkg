@@ -1,6 +1,6 @@
 name = "pdf"
-version = "0.1.0"
+version = "0.2.0"
 description = "Reads PDF files: the text of their pages"
 
 [dependencies]
-flate = { path = "../flate" }
+flate = { git = "https://github.com/peder280370/nordvest-projects", version = "0.2.0", dir = "flate" }

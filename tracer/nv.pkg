@@ -4,4 +4,4 @@ description = "A path tracer on the graphics processor: scenes of spheres, plane
 entry = "main.nv"
 
 [dependencies]
-flate = { path = "../flate" }
+flate = { git = "https://github.com/peder280370/nordvest-projects", version = "0.2.0", dir = "flate" }

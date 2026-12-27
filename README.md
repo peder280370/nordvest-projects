@@ -15,8 +15,10 @@ language and its tools.
 | [`tracer`](tracer) | program | Renders scenes on the graphics processor as PNG pictures | `flate` |
 
 Each project is a Nordvest package: a directory with an `nv.pkg`, its sources in `src/` and its
-tests in `tests/`. They depend on each other by path, so they are meant to be checked out
-together, as they are here.
+tests in `tests/`. Each names what it depends on as it is released, a tag of this repository, and
+has an `nv.local` beside its `nv.pkg` that builds from the directory next to it instead. So
+checked out together, as they are here, they build from each other's sources, and `nv` says so
+on each build; `--released` builds with the tags.
 
 ## Using them
 
@@ -54,8 +56,8 @@ nv pkg add pdf --git https://github.com/peder280370/nordvest-projects --dir pdf
 ```
 
 That writes `pdf = { git = "…", version = "0.1.0", dir = "pdf" }` into `nv.pkg`, fetches it
-(and `flate`, which it needs) and writes `nv.lock`, the list of what the build holds. Here the
-projects depend on each other by path, so a release of one is a tag on a commit of them all.
+(and `flate`, which it needs) and writes `nv.lock`, the list of what the build holds. The
+projects depend on each other the same way.
 
 ## What they are for
 

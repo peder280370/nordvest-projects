@@ -4,4 +4,4 @@ description = "Prints the text of a PDF file"
 entry = "main.nv"
 
 [dependencies]
-pdf = { path = "../pdf" }
+pdf = { git = "https://github.com/peder280370/nordvest-projects", version = "0.2.0", dir = "pdf" }

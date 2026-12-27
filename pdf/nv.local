@@ -1,0 +1,2 @@
+# Checkouts to build from in place of what nv.pkg names. A line whose directory is missing is passed over.
+flate = { path = "../flate" }
