@@ -30,8 +30,8 @@ key = ""
 url = ""
 
 [store]
-# The file of the database that keeps the text of what was read; made if it is not there
-path = "pdftext.db"
+# The database that keeps the text of what was read (PostgreSQL); as it stands, the one of docker-compose.yml
+url = "postgres://pdftext:pdftext@localhost:5433/pdftext"
 
 [oauth]
 # The address of an identity provider to sign in with (OpenID Connect); without one the site is open to all
@@ -59,7 +59,11 @@ pub class Options(pub path: str, pub page: int, pub marks: bool, pub info: bool,
     pub static fn usage() → str
         → "usage: pdftext [options] file.pdf\n       pdftext --serve [--server.port 8080]\n" + Settings.of(DEFAULTS)!.usage()
 
-    /** The options that the arguments spell; `problem` says what is wrong with them, if anything. */
+    /**
+     * The options that the arguments spell, over what the environment says of them (`PDFTEXT_STORE_URL`
+     * for `store.url`, which keeps a password off the command line); `problem` says what is wrong with
+     * them, if anything.
+     */
     pub static fn parse(arguments: [str]) → Options
         example Options.parse(["a.pdf"]).path == "a.pdf"
         example Options.parse(["--page", "3", "a.pdf"]).page == 3
@@ -73,10 +77,13 @@ pub class Options(pub path: str, pub page: int, pub marks: bool, pub info: bool,
         example Options.parse(["--serve", "--server.port", "9090"]).settings!.int("server.port") == 9090
         example Options.parse(["--help"]).help ∧ Options.parse(["--help"]).problem == nil
         let settings = Settings.of(DEFAULTS)!
+        let laid = settings.env("PDFTEXT")
         let given = settings.args(arguments)
         let files = given.value() ?? []
         let page = settings.int("page")
         var problem: str? = given.error() ?▷ "{_}"
+        if let wrong = laid.error()
+            problem = "{wrong}"
         if problem ≠ nil ∨ settings.helpAsked
             problem = problem
         else if len(files) > 1

@@ -29,7 +29,7 @@
  *                   `title`, `author` and `pages` (`number`, `text`, `problem`)
  *     error.html    an answer that went wrong: `status`, `message`, `path`
  *
- * The text of a file that was read is kept (`pdftext.store`), in the database that the option `store.path`
+ * The text of a file that was read is kept (`pdftext.store`), in the database that the option `store.url`
  * names, until it is forgotten; the file itself is not. With sign-in a document is its sender's, and nobody
  * else is shown it or can forget it, but one with the role `keeper`, who is shown the documents of all and
  * who sent each; without sign-in, the documents are everyone's. The names of the last five
@@ -50,11 +50,16 @@ import std.value
 /** The largest file the site takes, in bytes. */
 let LARGEST = 52428800
 
+/** A text as the store keeps it: without the character of number 0, which a PDF may hold and a text of PostgreSQL may not. */
+fn kept(text: str) → str
+    example kept("a\0b\0") == "ab" ∧ kept("blåbær") == "blåbær"
+    → text.replace("\0", "")
+
 /** One page of a document: its text, or the problem in reading it. */
 fn pageOf(doc: Pdf, index: int) → Page
     → match doc.pageText(index)
-        Ok(text): → Page(index + 1, text)
-        Err(e):   → Page(index + 1, "", "{e}")
+        Ok(text): → Page(index + 1, kept(text))
+        Err(e):   → Page(index + 1, "", kept("{e}"))
 
 /** The file that a request brings in the field `document` of its form, read, for an owner, who is called `sender`. */
 fn uploaded(req: Request, owner: str, sender: str) → Result<Document>
@@ -62,8 +67,8 @@ fn uploaded(req: Request, owner: str, sender: str) → Result<Document>
     if part.content == ""
         → Err("choose a PDF file to read")
     let doc = Pdf.parse(part.bytes)?
-    let name = part.filename ?? "document.pdf"
-    let document = Document(owner, name, sha256(part.content), doc.version, doc.pageCount, doc.title, doc.author, nowMs())
+    let name = kept(part.filename ?? "document.pdf")
+    let document = Document(owner, name, sha256(part.content), doc.version, doc.pageCount, kept(doc.title), kept(doc.author), nowMs())
     document.sender = sender
     document.pages = [pageOf(doc, i) for i in [0, doc.pageCount[]
     → Ok(document)
@@ -194,8 +199,9 @@ class Site(app: App, store: Store)
  * With `reload` they are read again for every page, so that a change shows without a restart.
  * With `settings` that name an identity provider (`oauth.issuer`, `oauth.client`, `oauth.secret`),
  * the site has sign-in, and reads a file only for one who is signed in.
- * What is read is kept in the database that `store.path` of the settings names, which is made if it
- * is not there; without settings, as in a test, in one in memory.
+ * What is read is kept in the database that `store.url` of the settings names, whose tables are made if
+ * they are not there; without settings, as in a test, in a store of its own in the development database,
+ * which is gone with the program.
  *
  * Err: the directory is in neither place, or one of its files is not a template; the message says which.
  *     The database cannot be opened or made. With sign-in: the provider cannot be reached, or is not the one named.
@@ -206,9 +212,8 @@ pub fn site(templates: str, reload: bool, settings: Settings? = nil) → Result<
     app.reload = reload
     app.templatesFrom(templates)?
     app.files("/static", "static")
-    let path = settings ?▷ _.text("store.path") ?? ""
-    let opened = Store.open(path)
-    let store = opened.value() ?? → Err("the store {path} cannot be opened: {opened.error() ?▷ _.message() ?? ""}")
+    let opened = settings ?▷ Store.open(_.text("store.url")) ?? Store.scratch(DEVELOPMENT)
+    let store = opened.value() ?? → Err("the store cannot be opened: {opened.error() ?▷ _.message() ?? ""}")
     let pages = Site(app, store)
     if let given = settings
         pages.signIn = SignIn.configured(app, given)?

@@ -15,7 +15,7 @@ working code.
 | `flate` | library | deflate and inflate (RFC 1951), the zlib format (RFC 1950), Adler-32 | |
 | `pdf` | library | the text of the pages of a PDF file, for a small subset of the format | `flate` |
 | `web` | library | a web application over `std.http`: routes, pages from templates, error pages, settings | |
-| `pdftext` | program | prints the text of a PDF file, or shows it in a browser (`--serve`) and keeps what it read in a database (`std.sql`, SQLite) | `pdf`, `web` |
+| `pdftext` | program | prints the text of a PDF file, or shows it in a browser (`--serve`) and keeps what it read in a database (`std.sql`, PostgreSQL) | `pdf`, `web` |
 | `tracer` | program | renders scenes on the graphics processor as PNG pictures | `flate` |
 
 The compiler's checkout is expected beside this one, at `../nordvest-lang`. Its `CLAUDE.md` has
@@ -38,7 +38,7 @@ nv fmt src/x.nv --check   # see "Conventions" before formatting anything
 nv explain <code>         # what an error code means
 nv api <module | symbol>  # the standard library
 nv example <words>        # a program known to run for a feature
-pdftext/tests/run.sh      # builds pdftext, runs it on a real PDF file, and serves it to curl
+pdftext/tests/run.sh      # builds pdftext, runs it on a real PDF file, and serves it to curl (starts the PostgreSQL of pdftext/docker-compose.yml)
 ```
 
 After a change, run `nv check` and `nv test` in the project and in the projects that depend on
@@ -86,6 +86,9 @@ What is in each:
   (the routes and guards of signing in with an identity provider) and `web.auth.oauth` (the protocol,
   which must not import `web`: it is to be able to move into the library). A whole sign-in is tried
   by `pdftext/tests/signin.sh` against the Keycloak of `pdftext/docker-compose.yml`.
+  What it reads it keeps in a PostgreSQL (`store`, over `std.sql.postgres`), which is the other service of
+  that file: `docker compose up -d postgres` in `pdftext` before `nv test` or `nv run -- --serve` there.
+  A test has a store of its own (`Store.scratch`: temporary tables, gone with the program).
 - **pdftext**: `options` (the command line), `main`, and for `--serve` `site` (the routes and
   handlers, on an `App`) with its pages in `templates/*.html` and what they name (stylesheet, picture)
   in `static/`, both found from the working directory and then beside the built program. A page is changed there, never in a string.

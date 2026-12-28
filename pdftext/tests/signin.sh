@@ -1,7 +1,8 @@
 #!/bin/bash
 # Signing in to pdftext with a Keycloak, as a browser does and as a script does. It needs Docker and curl:
-# the Keycloak of docker-compose.yml is started if it is not running, and then stopped again.
-# Not part of tests/run.sh, which needs neither.
+# the Keycloak of docker-compose.yml is started if it is not running, and then stopped again, and the
+# PostgreSQL there is started, where what is read is kept in a schema of this script's own.
+# Not part of tests/run.sh, which needs no Keycloak.
 cd "$(dirname "$0")/.." || exit 1
 command -v docker > /dev/null && command -v curl > /dev/null || { echo "skip: this needs docker and curl"; exit 0; }
 
@@ -16,15 +17,17 @@ check() {  # name, expected, actual
 
 started=""
 if ! curl -s -o /dev/null "$REALM"; then
-    docker compose up -d > /dev/null 2>&1 || { echo "skip: docker compose could not start the Keycloak"; exit 0; }
+    docker compose up -d keycloak > /dev/null 2>&1 || { echo "skip: docker compose could not start the Keycloak"; exit 0; }
     started=yes
 fi
 for _ in $(seq 1 60); do curl -s -o /dev/null -f "$REALM/.well-known/openid-configuration" && break; sleep 1; done
 
 nv build -o pdftext.bin > /dev/null 2>&1 || { echo "FAIL pdftext does not build"; exit 1; }
-STORE="$PWD/tests/signin.db"
-rm -f "$STORE" "$STORE-wal" "$STORE-shm"
-./pdftext.bin --serve --server.port 18080 --store.path "$STORE" --oauth.issuer "$REALM" --oauth.secret pdftext-development-secret --oauth.introspect > "$LOG" 2>&1 &
+STORE="postgres://pdftext:pdftext@localhost:5433/pdftext?schema=signin_test"
+docker compose up -d --wait postgres > /dev/null 2>&1 || { echo "skip: docker compose could not start the PostgreSQL"; exit 0; }
+psql() { docker compose exec -T postgres psql -q -tA -U pdftext -d pdftext -c "set client_min_messages = warning; $1"; }
+psql "drop schema if exists signin_test cascade; create schema signin_test"
+./pdftext.bin --serve --server.port 18080 --store.url "$STORE" --oauth.issuer "$REALM" --oauth.secret pdftext-development-secret --oauth.introspect > "$LOG" 2>&1 &
 SERVER=$!
 for _ in $(seq 1 20); do curl -s -o /dev/null "$SITE/" && break; sleep 0.2; done
 rm -f "$JAR"
@@ -75,6 +78,7 @@ check "bob's is still taken"            "200" "$(curl -s -o /dev/null -w '%{http
 
 kill "$SERVER" 2> /dev/null; wait "$SERVER" 2> /dev/null
 [ $failed = 1 ] && { echo "--- what pdftext wrote ---"; cat "$LOG"; }
-rm -f "$JAR" "$LOG" pdftext.bin "$STORE" "$STORE-wal" "$STORE-shm"
-[ -n "$started" ] && docker compose down > /dev/null 2>&1
+rm -f "$JAR" "$LOG" pdftext.bin
+psql "drop schema signin_test cascade"
+[ -n "$started" ] && docker compose rm -s -f keycloak > /dev/null 2>&1
 exit $failed

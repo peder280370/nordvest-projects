@@ -31,13 +31,20 @@ check "pages that are nowhere"   "pdftext: web: there is no directory 'no-pages'
 
 # The same program as a web site: started on a port of its own, asked with curl, and stopped.
 # It is started from another directory, so its pages are found beside the program and not from here.
-if command -v curl > /dev/null; then
+# What it reads it keeps in the PostgreSQL of docker-compose.yml, which is started if it is not running,
+# in a schema of this script's own, made anew.
+psql() { docker compose exec -T postgres psql -q -tA -U pdftext -d pdftext -c "set client_min_messages = warning; $1"; }
+if ! command -v curl > /dev/null; then
+    echo "skip served: curl is not installed"
+elif ! docker compose up -d --wait postgres > /dev/null 2>&1; then
+    echo "skip served: docker compose could not start the PostgreSQL"
+else
     PORT=$((20000 + RANDOM % 20000))
     SITE="http://127.0.0.1:$PORT"
     LOG="$PWD/tests/serve.log"
-    STORE="$PWD/tests/store.db"
-    rm -f "$STORE" "$STORE-wal" "$STORE-shm"
-    (cd tests/files && exec "$P" --serve --server.port "$PORT" --store.path "$STORE" > "$LOG" 2>&1) &
+    STORE="postgres://pdftext:pdftext@localhost:5433/pdftext?schema=run_test"
+    psql "drop schema if exists run_test cascade; create schema run_test"
+    (cd tests/files && exec "$P" --serve --server.port "$PORT" --store.url "$STORE" > "$LOG" 2>&1) &
     SERVER=$!
     for _ in 1 2 3 4 5 6 7 8 9 10; do curl -s -o /dev/null "$SITE/" && break; sleep 0.2; done
     # What the site answers with is a Document as JSON; when it was read differs from run to run.
@@ -55,7 +62,7 @@ if command -v curl > /dev/null; then
     check "served: the error page"   "<h2>404</h2>" "$(curl -s -H 'Accept: text/html' "$SITE/nowhere" | grep '<h2>')"
     check "served: what was read is kept" "[$HEAD,\"pages\":[]}]" "$(curl -s "$SITE/api/documents" | timeless)"
     check "served: and read again"   "$JSON" "$(curl -s "$SITE/api/documents/1" | timeless)"
-    check "served: the database is its owner's alone" "-rw-------" "$(ls -l "$STORE" | cut -c1-10)"
+    check "served: and is in the database" "printed.pdf|1" "$(psql "select d.name, count(*) from run_test.documents d join run_test.pages p on p.document_id = d.id group by d.name")"
     check "served: where it listens" "pdftext: listening on $SITE" "$(head -1 tests/serve.log)"
     kill "$SERVER" 2> /dev/null; wait "$SERVER" 2> /dev/null
     rm -f tests/serve.log
@@ -63,7 +70,7 @@ if command -v curl > /dev/null; then
     # Over https, with the certificate that the tests of web have: curl trusts it by --cacert, and not without.
     CERT="$PWD/../web/tests/files/site.crt"
     SITE="https://localhost:$PORT"
-    "$P" --serve --server.port "$PORT" --store.path "$STORE" --server.certificate "$CERT" --server.key "${CERT%.crt}.key" > "$LOG" 2>&1 &
+    "$P" --serve --server.port "$PORT" --store.url "$STORE" --server.certificate "$CERT" --server.key "${CERT%.crt}.key" > "$LOG" 2>&1 &
     SERVER=$!
     for _ in 1 2 3 4 5 6 7 8 9 10; do curl -s -o /dev/null --cacert "$CERT" "$SITE/" && break; sleep 0.2; done
     check "https: a file as JSON"    "$JSON" "$(curl -s --cacert "$CERT" -F document=@tests/files/printed.pdf "$SITE/api/text" | timeless)"
@@ -71,12 +78,12 @@ if command -v curl > /dev/null; then
     check "https: where it listens"  "pdftext: listening on https://127.0.0.1:$PORT" "$(head -1 "$LOG")"
     curl -s -o /dev/null "$SITE/"; check "https: a certificate nobody signed is refused" "60" "$?"
     kill "$SERVER" 2> /dev/null; wait "$SERVER" 2> /dev/null
-    rm -f "$LOG" "$STORE" "$STORE-wal" "$STORE-shm"
-    check "a store that cannot be"   "pdftext: the store /nowhere/at/all.db cannot be opened: unable to open database file (14)" "$($P --serve --store.path /nowhere/at/all.db 2>&1)"
-    "$P" --serve --store.path "$STORE" --server.certificate nowhere.crt --server.key nowhere.key > /dev/null 2>&1; check "https: no such certificate: status 1" "1" "$?"
-    rm -f "$STORE" "$STORE-wal" "$STORE-shm"
-else
-    echo "skip served: curl is not installed"
+    rm -f "$LOG"
+    check "https: and gone from the database" "0|0" "$(psql "select (select count(*) from run_test.documents), (select count(*) from run_test.pages)")"
+    check "a store that cannot be"   "pdftext: the store cannot be opened: PostgreSQL: the server at localhost:5434 cannot be reached: connect to localhost:5434: refused" "$($P --serve --store.url postgres://pdftext:pdftext@localhost:5434/pdftext 2>&1)"
+    check "a store that takes no such password" "pdftext: the store cannot be opened: PostgreSQL: the server at localhost:5433 refuses: password authentication failed for user \"pdftext\"" "$($P --serve --store.url postgres://pdftext:guess@localhost:5433/pdftext 2>&1)"
+    "$P" --serve --store.url "$STORE" --server.certificate nowhere.crt --server.key nowhere.key > /dev/null 2>&1; check "https: no such certificate: status 1" "1" "$?"
+    psql "drop schema run_test cascade"
 fi
 
 rm -f pdftext.bin

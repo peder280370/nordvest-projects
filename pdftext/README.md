@@ -38,9 +38,11 @@ nv run -- --serve --server.reload
 
 A file of up to 50 MB is taken. The text of what was read is kept, and the file itself is not: the
 first page lists the documents, each to be read again (`/documents/1`) or forgotten. They are in a
-database, SQLite through `std.sql`, in the file `pdftext.db` where the program was started;
-`--store.path <file>` names another. The file is made for its owner alone and is not encrypted: whoever
-can read it can read every document. The same file sent again is the document that is there, by its
+database, PostgreSQL through `std.sql`: the one of `docker-compose.yml` here (`docker compose up -d postgres`),
+unless `--store.url postgres://user:password@host/database` names another (or `PDFTEXT_STORE_URL` in the environment,
+which keeps the password off the command line). The connection to a server that is not this machine is
+encrypted and the server's certificate checked. What is kept is in the clear: whoever can read the database
+can read every document. The same file sent again is the document that is there, by its
 SHA-256. With sign-in a document is its sender's, and nobody else is shown it or can forget it: a key
 that is another's is answered as one that is not there. One who has the role `keeper` at the provider
 is the exception: a keeper is shown the documents of all, with who sent each, and can forget any of
@@ -77,7 +79,7 @@ fn savedIn(session: Session, sent: Document) → Result<Document, SqlError>   //
 ```
 
 The names of the last five files a browser sent are also shown on the first page: they are kept in
-the browser's session, a cookie the site signs. `--server.secret <text>` (or the same in the environment)
+the browser's session, a cookie the site signs. `--server.secret <text>` (or `PDFTEXT_SERVER_SECRET` in the environment)
 is the key it signs with; without one, a restart forgets them. A form on another site cannot send
 a file here: such a request is answered 403.
 With a certificate it answers over https:
@@ -119,6 +121,7 @@ command line was wrong. What it can and cannot read is what [`pdf`](../pdf) can.
 
 ```
 nv test                 # option parsing, the store, and the site asked without a server
+docker compose up -d postgres   # the database that the tests and --serve keep what was read in
 tests/run.sh            # builds the program, runs it on tests/files/printed.pdf, and serves it to curl
 tests/signin.sh         # signs in through the Keycloak, as a browser and as a script (needs Docker; not part of run.sh)
 ```

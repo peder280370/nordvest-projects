@@ -1,8 +1,30 @@
-# A Keycloak to sign in against while developing: docker compose up -d, then http://localhost:8180
-# (the console: admin / admin). It keeps nothing: its database is in the memory of its own process, and
-# the realm "pdftext" of keycloak/pdftext-realm.json is read at each start, with its client and two users.
+# What pdftext needs beside it while developing: docker compose up -d
+#
+# A PostgreSQL that keeps what was read: on port 5433 of this machine only, the database "pdftext" with a
+# user and a password of the same name, which is where pdftext looks unless --store.url says otherwise.
+# What it holds is kept in the volume "store" from one start to the next; docker compose down -v empties it.
+#
+# A Keycloak to sign in against: http://localhost:8180 (the console: admin / admin). It keeps nothing: its
+# database is in the memory of its own process, and the realm "pdftext" of keycloak/pdftext-realm.json is
+# read at each start, with its client and two users.
+#
 # For development only: every password here is written in this repository.
 services:
+  postgres:
+    image: postgres:18
+    environment:
+      POSTGRES_USER: pdftext
+      POSTGRES_PASSWORD: pdftext
+      POSTGRES_DB: pdftext
+    ports:
+      - "127.0.0.1:5433:5432"
+    volumes:
+      - store:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U pdftext -d pdftext"]
+      interval: 1s
+      timeout: 3s
+      retries: 30
   keycloak:
     image: quay.io/keycloak/keycloak:26.7
     command: start-dev --import-realm
@@ -15,3 +37,6 @@ services:
       - "127.0.0.1:8180:8080"
     volumes:
       - ./keycloak:/opt/keycloak/data/import:ro
+
+volumes:
+  store:

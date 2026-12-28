@@ -9,8 +9,10 @@ fn reading(owner: str, digest: str, name: str, pages: int) → Document
     document.pages = [Page(n, "page {n} of {name}") for n in [1, pages]]
     → document
 
-fn memory() → Store
-    → Store.open("").value() ?? panic("no store in memory")
+/** A store of its own, empty, in the database of docker-compose.yml: `docker compose up -d` first. */
+fn scratch() → Store
+    let opened = Store.scratch(DEVELOPMENT)
+    → opened.value() ?? panic("no store: {opened.error() ?▷ _.message() ?? ""}")
 
 /** The key the store gave a document; 0 where it saved none. */
 fn saved(store: Store, document: Document) → int
@@ -19,7 +21,7 @@ fn saved(store: Store, document: Document) → int
 
 @test
 fn aDocumentComesBackAsItWentIn()
-    let store = memory()
+    let store = scratch()
     let id = saved(store, reading("ada", "digest-1", "a.pdf", 3))
     assertEq(id, 1)
     let back = (store.find(Asker("ada"), id) ?? nil) ?? → fail("it is not there")
@@ -32,7 +34,7 @@ fn aDocumentComesBackAsItWentIn()
 
 @test
 fn aPageThatCouldNotBeReadKeepsItsProblem()
-    let store = memory()
+    let store = scratch()
     let broken = Document("", "b.pdf", "digest-2", "1.4", 1, "", "", 1000)
     broken.pages = [Page(1, "", "pdf: a font is missing")]
     let id = saved(store, broken)
@@ -41,7 +43,7 @@ fn aPageThatCouldNotBeReadKeepsItsProblem()
 
 @test
 fn anOwnerReachesNoOthersDocuments()
-    let store = memory()
+    let store = scratch()
     let adas = saved(store, reading("ada", "digest-1", "a.pdf", 1))
     let bobs = saved(store, reading("bob", "digest-1", "a.pdf", 1))
     assertTrue(adas ≠ bobs)
@@ -53,7 +55,7 @@ fn anOwnerReachesNoOthersDocuments()
 
 @test
 fn aKeeperReachesEveryonesDocuments()
-    let store = memory()
+    let store = scratch()
     let adas = saved(store, reading("ada", "digest-1", "a.pdf", 1))
     let bobs = saved(store, reading("bob", "digest-2", "b.pdf", 2))
     let keeper = Asker("bob", keeper: true)
@@ -67,7 +69,7 @@ fn aKeeperReachesEveryonesDocuments()
 
 @test
 fn theSameFileOfTheSameOwnerIsOneDocument()
-    let store = memory()
+    let store = scratch()
     let first = saved(store, reading("ada", "digest-1", "a.pdf", 2))
     let again = store.save(reading("ada", "digest-1", "renamed.pdf", 2)).value() ?? → fail("it was not kept")
     assertEq(again.id ?? 0, first)
@@ -78,7 +80,7 @@ fn theSameFileOfTheSameOwnerIsOneDocument()
 
 @test
 fn whatAnOwnerIsCalledIsNeverSql()
-    let store = memory()
+    let store = scratch()
     let stranger = "ada' or '1'='1"
     _ = saved(store, reading("ada", "digest-1", "a.pdf", 1))
     assertEq((store.findAll(Asker(stranger)) ?▷ _.length) ?? -1, 0)
@@ -88,7 +90,7 @@ fn whatAnOwnerIsCalledIsNeverSql()
 
 @test
 fn forgettingTakesThePagesToo()
-    let store = memory()
+    let store = scratch()
     let id = saved(store, reading("ada", "digest-1", "a.pdf", 4))
     assertEq(store.delete(Asker("ada"), id) ?? false, true)
     assertTrue((store.find(Asker("ada"), id) ?? nil) == nil)
