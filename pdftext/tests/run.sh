@@ -35,11 +35,16 @@ if command -v curl > /dev/null; then
     PORT=$((20000 + RANDOM % 20000))
     SITE="http://127.0.0.1:$PORT"
     LOG="$PWD/tests/serve.log"
-    (cd tests/files && exec "$P" --serve --server.port "$PORT" > "$LOG" 2>&1) &
+    STORE="$PWD/tests/store.db"
+    rm -f "$STORE" "$STORE-wal" "$STORE-shm"
+    (cd tests/files && exec "$P" --serve --server.port "$PORT" --store.path "$STORE" > "$LOG" 2>&1) &
     SERVER=$!
     for _ in 1 2 3 4 5 6 7 8 9 10; do curl -s -o /dev/null "$SITE/" && break; sleep 0.2; done
-    JSON='{"name":"printed.pdf","version":"1.3","pageCount":1,"title":"","author":"","pages":[{"number":1,"text":"Hello from a real PDF.\nSecond line with some more words.\nA paragraph after a blank line: 1 2 3."}]}'
-    check "served: a file as JSON"   "$JSON" "$(curl -s -F document=@tests/files/printed.pdf "$SITE/api/text")"
+    # What the site answers with is a Document as JSON; when it was read differs from run to run.
+    timeless() { sed 's/"savedAt":[0-9]*/"savedAt":0/'; }
+    HEAD='{"owner":"","name":"printed.pdf","sha256":"'"$(shasum -a 256 tests/files/printed.pdf | cut -d' ' -f1)"'","version":"1.3","pageCount":1,"title":"","author":"","savedAt":0,"sender":"","id":1'
+    JSON="$HEAD"',"pages":[{"number":1,"text":"Hello from a real PDF.\nSecond line with some more words.\nA paragraph after a blank line: 1 2 3.","problem":null,"documentId":1}]}'
+    check "served: a file as JSON"   "$JSON" "$(curl -s -F document=@tests/files/printed.pdf "$SITE/api/text" | timeless)"
     check "served: a file as a page" "<pre>Hello from a real PDF." "$(curl -s -F document=@tests/files/printed.pdf "$SITE/text" | grep '<pre>')"
     check "served: the form"         "200" "$(curl -s -o /dev/null -w '%{http_code}' "$SITE/")"
     check "served: no PDF"           '{"error":"pdf: not a PDF file: there is no %PDF- at its start"} 422' "$(curl -s -w ' %{http_code}' -F document=@nv.pkg "$SITE/api/text")"
@@ -48,6 +53,9 @@ if command -v curl > /dev/null; then
     check "served: the picture"      "the same" "$(cmp -s tests/logo.out static/logo.png && echo the same)"
     rm -f tests/logo.out
     check "served: the error page"   "<h2>404</h2>" "$(curl -s -H 'Accept: text/html' "$SITE/nowhere" | grep '<h2>')"
+    check "served: what was read is kept" "[$HEAD,\"pages\":[]}]" "$(curl -s "$SITE/api/documents" | timeless)"
+    check "served: and read again"   "$JSON" "$(curl -s "$SITE/api/documents/1" | timeless)"
+    check "served: the database is its owner's alone" "-rw-------" "$(ls -l "$STORE" | cut -c1-10)"
     check "served: where it listens" "pdftext: listening on $SITE" "$(head -1 tests/serve.log)"
     kill "$SERVER" 2> /dev/null; wait "$SERVER" 2> /dev/null
     rm -f tests/serve.log
@@ -55,15 +63,18 @@ if command -v curl > /dev/null; then
     # Over https, with the certificate that the tests of web have: curl trusts it by --cacert, and not without.
     CERT="$PWD/../web/tests/files/site.crt"
     SITE="https://localhost:$PORT"
-    "$P" --serve --server.port "$PORT" --server.certificate "$CERT" --server.key "${CERT%.crt}.key" > "$LOG" 2>&1 &
+    "$P" --serve --server.port "$PORT" --store.path "$STORE" --server.certificate "$CERT" --server.key "${CERT%.crt}.key" > "$LOG" 2>&1 &
     SERVER=$!
     for _ in 1 2 3 4 5 6 7 8 9 10; do curl -s -o /dev/null --cacert "$CERT" "$SITE/" && break; sleep 0.2; done
-    check "https: a file as JSON"    "$JSON" "$(curl -s --cacert "$CERT" -F document=@tests/files/printed.pdf "$SITE/api/text")"
+    check "https: a file as JSON"    "$JSON" "$(curl -s --cacert "$CERT" -F document=@tests/files/printed.pdf "$SITE/api/text" | timeless)"
+    check "https: forgotten"         '{"forgotten":1} 404' "$(curl -s --cacert "$CERT" -X DELETE "$SITE/api/documents/1") $(curl -s -o /dev/null -w '%{http_code}' --cacert "$CERT" "$SITE/api/documents/1")"
     check "https: where it listens"  "pdftext: listening on https://127.0.0.1:$PORT" "$(head -1 "$LOG")"
     curl -s -o /dev/null "$SITE/"; check "https: a certificate nobody signed is refused" "60" "$?"
     kill "$SERVER" 2> /dev/null; wait "$SERVER" 2> /dev/null
-    rm -f "$LOG"
-    "$P" --serve --server.certificate nowhere.crt --server.key nowhere.key > /dev/null 2>&1; check "https: no such certificate: status 1" "1" "$?"
+    rm -f "$LOG" "$STORE" "$STORE-wal" "$STORE-shm"
+    check "a store that cannot be"   "pdftext: the store /nowhere/at/all.db cannot be opened: unable to open database file (14)" "$($P --serve --store.path /nowhere/at/all.db 2>&1)"
+    "$P" --serve --store.path "$STORE" --server.certificate nowhere.crt --server.key nowhere.key > /dev/null 2>&1; check "https: no such certificate: status 1" "1" "$?"
+    rm -f "$STORE" "$STORE-wal" "$STORE-shm"
 else
     echo "skip served: curl is not installed"
 fi

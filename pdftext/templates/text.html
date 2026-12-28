@@ -11,5 +11,9 @@
 <pre>{{ page.text }}</pre>
 {{ end }}
 {{ end }}
+{{ if id }}
+<form class="plain" method="post" action="/documents/{{ id }}/forget"><a href="/">Another file</a> <button>Forget this one</button></form>
+{{ else }}
 <p><a href="/">Another file</a></p>
+{{ end }}
 {{ end }}

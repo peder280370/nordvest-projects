@@ -1,0 +1,154 @@
+/**
+ * What pdftext keeps of the files it has read: a database (SQLite) of documents and their pages.
+ *
+ *     let store = Store.open("pdftext.db")?        the file is made, and its tables, if they are not there
+ *     Store.open("")?                              a store in memory, which is gone with the program
+ *     store.save(document)? → Document             as it is kept; the same file again is the document that is there
+ *     store.findAll(who)? → [Document]             what the one who asks may see there, the latest first, without their pages
+ *     store.find(who, id)? → Document?             a document with its pages
+ *     store.delete(who, id)?                       the document and its pages, gone
+ *
+ * A `Document` has `Page`s. The two classes say `@derive(Value)`, and the mapping says the rest: a field
+ * `pageCount` is the column `page_count`, and a document owns its pages, the rows of the table `pages`
+ * that point at it, which are put in, read and taken out with it. The same derivation makes a document the
+ * JSON the site answers with and the data of its pages.
+ *
+ * A document belongs to an owner, who is the one signed in when the file was sent, or "" on a site
+ * without sign-in, where every document is everyone's. Every call says who asks, an `Asker`, and
+ * reaches no document of another: a key that is another's is answered as one that is not there.
+ * A keeper is the exception, and reaches them all.
+ *
+ * What is kept is the text, not the file: the name, what the file says of itself, the text of each
+ * page, and the SHA-256 of the file, by which the same file sent twice is known. It is kept as it was
+ * read, in the clear: whoever can read the database file can read every document in it.
+ */
+
+import std.sql
+import std.sql.sqlite
+import std.time
+import std.value
+
+/** The tables, as they came to be: a change to them is a new step, never a change to one of these. A key is never given twice (`autoincrement`), so the address of a document that was forgotten never comes to mean another. */
+let STEPS: [Sql] = [
+    r"""create table documents (
+        id integer primary key autoincrement,
+        owner text not null,
+        name text not null,
+        sha256 text not null,
+        version text not null,
+        page_count integer not null,
+        title text not null,
+        author text not null,
+        saved_at integer not null,
+        unique (owner, sha256))""",
+    r"""create table pages (
+        document_id integer not null references documents (id) on delete cascade,
+        number integer not null,
+        text text not null,
+        problem text,
+        primary key (document_id, number))""",
+    r"alter table documents add column sender text not null default ''"
+]
+
+/** The most documents that `findAll` lists. */
+let LISTED = 50
+
+/** One page of a document: its number from 1 and its text, or the `problem` in reading it. `documentId` is the store's. */
+@derive(Value)
+pub class Page(pub number: int, pub text: str, pub problem: str? = nil)
+    pub var documentId: int? = nil
+
+/**
+ * A file that was read: whose it is, what it is called and says of itself, its SHA-256, when it was
+ * read, in milliseconds since 1970, and its pages. `sender` is what the owner is called, for a keeper
+ * to read. Its `id` is the store's.
+ */
+@derive(Value)
+pub class Document(pub owner: str, pub var name: str, pub sha256: str, pub version: str, pub pageCount: int, pub title: str, pub author: str, pub var savedAt: int)
+    pub var sender: str = ""
+    pub var id: int? = nil
+    pub var pages: [Page] = []
+
+/** One who asks the store for documents: an owner, who reaches their own, or a keeper, who reaches everyone's. */
+pub class Asker(pub owner: str, pub keeper: bool = false)
+
+/** The documents that one who asks may reach, as the condition of a query. */
+fn reach(who: Asker) → Sql
+    if who.keeper
+        → "true"
+    → "owner = {who.owner}"
+
+fn pages() → Mapped<Page>
+    → Mapped<Page>("pages", p → p.toValue(), v → Page.fromValue(v)).keyedBy(["document_id", "number"])
+
+/** A document with its pages, which it owns: the rows of `pages` that point at it, put in, read and taken out with it. */
+fn documents() → Mapped<Document>
+    → Mapped<Document>("documents", d → d.toValue(), v → Document.fromValue(v)).owns("pages", pages(), "document_id", "number")
+
+/** A document as a list shows it: no page is read. */
+fn summaries() → Mapped<Document>
+    → documents().without(["pages"])
+
+/**
+ * A document as it is kept: put in, or, for a file its owner sent before, the one that is there
+ * under the name and the time it has now, which the session writes as it ends.
+ */
+fn savedIn(session: Session, sent: Document) → Result<Document, SqlError>
+    let kept = session.table(documents())
+    let before = kept.find("owner = {sent.owner} and sha256 = {sent.sha256}")?
+    let known = before.first() ?? → kept.add(sent)
+    known.name = sent.name
+    known.savedAt = sent.savedAt
+    → Ok(known)
+
+/** The documents the site has read, in a database. */
+pub class Store(db: Database)
+    /**
+     * The store in the file at `path`, made with its tables if it is not there; in memory for "".
+     *
+     * Err: the file cannot be opened or made, or is not a database of pdftext.
+     */
+    pub static fn open(path: str) → Result<Store, SqlError>
+        let db = Database.open(if path == "" then Sqlite.memory() else Sqlite.file(path))?
+        db.timeLimit = Duration.seconds(10.0)
+        db.migrate(STEPS)?
+        → Ok(Store(db))
+
+    /**
+     * Keeps a document with its pages, and gives it as it is kept, with the key the store gave. The
+     * same file from the same owner is the document that is there, under the name it has now.
+     *
+     * Err: the database could not keep it; nothing of it is kept then.
+     */
+    pub fn save(document: Document) → Result<Document, SqlError>
+        → db.session(s → savedIn(s, document))
+
+    /**
+     * What the one who asks may see in the store, the latest first, and at most fifty. Their pages are not read.
+     *
+     * Err: the database could not be asked.
+     */
+    pub fn findAll(who: Asker) → Result<[Document], SqlError>
+        → Table<Document>(db, summaries()).find("{reach(who)} order by saved_at desc, id desc limit {LISTED}")
+
+    /**
+     * A document, with its pages, for one who may reach it. `Ok(nil)` where there is no document
+     * of that key for them, whoever else has one.
+     *
+     * Err: the database could not be asked.
+     */
+    pub fn find(who: Asker, id: int) → Result<Document?, SqlError>
+        let found = Table<Document>(db, documents()).find("id = {id} and {reach(who)}")?
+        → Ok(found.first())
+
+    /**
+     * Takes a document out, with its pages, for one who may reach it, and says whether there was one.
+     *
+     * Err: the database could not be asked.
+     */
+    pub fn delete(who: Asker, id: int) → Result<bool, SqlError>
+        → Ok(Table<Document>(db, documents()).deleteWhere("id = {id} and {reach(who)}")? > 0)
+
+    /** Closes the database. */
+    pub fn close()
+        db.close()

@@ -96,6 +96,55 @@ fn theNamesOfWhatWasReadAreRememberedInTheSession()
     assertTrue(app.handle(sending("/text", "nv.pkg", true)).header("Set-Cookie") == nil)
 
 @test
+fn whatWasReadIsKeptAndShownAgain()
+    let app = quiet()
+    assertTrue(¬app.handle(Request.of("GET", "/")).text.contains("<h3>Kept</h3>"))
+    let read = app.handle(sending("/text", "tests/files/printed.pdf", true))
+    assertTrue(read.text.contains("action=\"/documents/1/forget\""))
+    let first = app.handle(Request.of("GET", "/")).text
+    assertTrue(first.contains("<a href=\"/documents/1\">printed.pdf</a> <span class=\"about\">1 page</span>"))
+    let again = app.handle(Request.of("GET", "/documents/1", headers: ["Accept": "text/html"]))
+    assertEq(again.status, 200)
+    assertTrue(again.text.contains("<h2>printed.pdf</h2>") ∧ again.text.contains("<pre>Hello from a real PDF.\nSecond line with some more words."))
+    assertEq(app.handle(Request.of("GET", "/documents/2")).status, 404)
+    assertEq(app.handle(Request.of("GET", "/documents/one")).status, 404)
+
+@test
+fn theSameFileAgainIsTheSameDocument()
+    let app = quiet()
+    let once = app.handle(sending("/api/text", "tests/files/printed.pdf", false)).json() ?? → fail("no JSON")
+    let twice = app.handle(sending("/api/text", "tests/files/printed.pdf", false)).json() ?? → fail("no JSON")
+    assertEq(once.intAt("id") ?? 0, 1)
+    assertEq(twice.intAt("id") ?? 0, 1)
+    let kept = app.handle(Request.of("GET", "/api/documents")).json() ?? → fail("no JSON")
+    assertEq(len(kept.asList() ?? []), 1)
+    assertEq(kept.strAt("0.name") ?? "", "printed.pdf")
+    assertEq(kept.intAt("0.pageCount") ?? 0, 1)
+
+@test
+fn aDocumentIsForgotten()
+    let app = quiet()
+    _ = app.handle(sending("/text", "tests/files/printed.pdf", true))
+    let one = app.handle(Request.of("GET", "/api/documents/1")).json() ?? → fail("no JSON")
+    assertTrue((one.strAt("pages.0.text") ?? "").startsWith("Hello from a real PDF.\n"))
+    let gone = app.handle(Request.of("POST", "/documents/1/forget"))
+    assertEq(gone.status, 303)
+    assertEq(gone.header("Location") ?? "", "/")
+    assertEq(app.handle(Request.of("GET", "/api/documents/1")).status, 404)
+    assertEq(app.handle(Request.of("POST", "/documents/1/forget")).status, 404)
+    assertEq(app.handle(Request.of("GET", "/api/documents")).text, "[]")
+    _ = app.handle(sending("/text", "tests/files/printed.pdf", true))
+    assertEq(app.handle(Request.of("DELETE", "/api/documents/2")).text, "\{\"forgotten\":2}")
+
+@test
+fn aKeyInAnAddressIsNeverSql()
+    let app = quiet()
+    _ = app.handle(sending("/text", "tests/files/printed.pdf", true))
+    assertEq(app.handle(Request.of("GET", "/api/documents/1%20or%201=1")).status, 404)
+    assertEq(app.handle(Request.of("DELETE", "/api/documents/1;drop%20table%20documents")).status, 404)
+    assertEq(app.handle(Request.of("GET", "/api/documents/1")).status, 200)
+
+@test
 fn aFormOnAnotherSiteCannotSendAFile()
     let request = sending("/text", "tests/files/printed.pdf", true)
     request.headers.set("Sec-Fetch-Site", "cross-site")

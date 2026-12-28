@@ -15,7 +15,7 @@ working code.
 | `flate` | library | deflate and inflate (RFC 1951), the zlib format (RFC 1950), Adler-32 | |
 | `pdf` | library | the text of the pages of a PDF file, for a small subset of the format | `flate` |
 | `web` | library | a web application over `std.http`: routes, pages from templates, error pages, settings | |
-| `pdftext` | program | prints the text of a PDF file, or shows it in a browser (`--serve`) | `pdf`, `web` |
+| `pdftext` | program | prints the text of a PDF file, or shows it in a browser (`--serve`) and keeps what it read in a database (`std.sql`, SQLite) | `pdf`, `web` |
 | `tracer` | program | renders scenes on the graphics processor as PNG pictures | `flate` |
 
 The compiler's checkout is expected beside this one, at `../nordvest-lang`. Its `CLAUDE.md` has

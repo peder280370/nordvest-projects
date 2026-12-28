@@ -29,3 +29,8 @@
 .idea/
 .vscode/
 *.iml
+
+# The database of pdftext, where it was run
+*.db
+*.db-wal
+*.db-shm

@@ -9,3 +9,9 @@ h1 img { height: 1.4em; vertical-align: -0.25em; margin-right: .4rem; }
 form.who { border: 0; padding: 0; color: #555; text-align: right; }
 form.who button { margin-left: .5rem; }
 a.button { display: inline-block; padding: .3rem 1rem; border: 1px solid #767676; border-radius: 4px; color: inherit; text-decoration: none; background: #efefef; }
+ul.kept { list-style: none; padding: 0; }
+ul.kept li { display: flex; gap: .6rem; align-items: baseline; padding: .2rem 0; }
+ul.kept form, form.plain { border: 0; padding: 0; margin-left: auto; }
+form.plain { margin: 1rem 0; }
+form.plain button { margin-left: .6rem; }
+ul.kept button { padding: .1rem .6rem; font-size: .9em; }

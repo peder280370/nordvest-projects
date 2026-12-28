@@ -15,10 +15,19 @@
 {{ if recent }}
 <p class="about">Read here before: {{ recent.join(", ") }}</p>
 {{ end }}
+{{ if documents }}
+<h3>{{ if keeper }}Kept, by everyone{{ else }}Kept{{ end }}</h3>
+<ul class="kept">
+{{ for document in documents }}
+<li><a href="/documents/{{ document.id }}">{{ document.name }}</a> <span class="about">{{ document.pageCount }} {{ if document.pageCount == 1 then "page" else "pages" }}{{ if keeper }}, from {{ document.sender }}{{ end }}</span>
+<form method="post" action="/documents/{{ document.id }}/forget"><button>Forget</button></form></li>
+{{ end }}
+</ul>
+{{ end }}
 {{ else }}
 <p>Sign in to see the text of the pages of a PDF file.</p>
 <p><a class="button" href="/login">Sign in</a></p>
 {{ end }}
-<p class="about">The file is read and forgotten: nothing is kept but its name, in a cookie of this browser.
+<p class="about">The text of a file is kept here{{ if signIn }}, for you alone,{{ end }} until you have it forgotten; the file itself is not kept.
 From a script: <code>curl {{ if signIn }}-H "Authorization: Bearer $TOKEN" {{ end }}-F document=@paper.pdf {{ origin }}/api/text</code></p>
 {{ end }}

@@ -29,6 +29,10 @@ key = ""
 # Where the site is reached, as the identity provider has it registered: https://pdftext.example.com
 url = ""
 
+[store]
+# The file of the database that keeps the text of what was read; made if it is not there
+path = "pdftext.db"
+
 [oauth]
 # The address of an identity provider to sign in with (OpenID Connect); without one the site is open to all
 issuer = ""

@@ -19,6 +19,8 @@ The same program is a web site: a page that takes a PDF file and shows the text 
 ./pdftext --serve                                   # http://127.0.0.1:8080
 ./pdftext --serve --server.port 9090 --server.host 0.0.0.0
 curl -F document=@paper.pdf http://127.0.0.1:8080/api/text      # the same as JSON
+curl http://127.0.0.1:8080/api/documents                        # what was read before; /api/documents/1 is one of them
+curl -X DELETE http://127.0.0.1:8080/api/documents/1            # forgotten
 ```
 
 The pages are the files of [`templates/`](templates), written in the templates of `std.template`:
@@ -34,9 +36,48 @@ While changing a page, `--server.reload` reads them again for every request:
 nv run -- --serve --server.reload
 ```
 
-A file is read from the request and forgotten with it; one of up to 50 MB is taken. The names of
-the last five are shown on the first page: they are kept in the browser's session, a cookie the
-site signs, and nowhere on the server. `--server.secret <text>` (or the same in the environment)
+A file of up to 50 MB is taken. The text of what was read is kept, and the file itself is not: the
+first page lists the documents, each to be read again (`/documents/1`) or forgotten. They are in a
+database, SQLite through `std.sql`, in the file `pdftext.db` where the program was started;
+`--store.path <file>` names another. The file is made for its owner alone and is not encrypted: whoever
+can read it can read every document. The same file sent again is the document that is there, by its
+SHA-256. With sign-in a document is its sender's, and nobody else is shown it or can forget it: a key
+that is another's is answered as one that is not there. One who has the role `keeper` at the provider
+is the exception: a keeper is shown the documents of all, with who sent each, and can forget any of
+them. Without sign-in the documents are everyone's.
+[`src/store.nv`](src/store.nv) is all of it. A `Document` has `Page`s; the two classes say
+`@derive(Value)`, and one line says how they are kept: a field `pageCount` is the column `page_count`,
+and the list `pages` is rows of a table of its own, put in, read and taken out with the document, all
+or nothing. The same derivation makes a document the JSON the site answers with and the data its pages
+are drawn from. The tables are the steps of a migration, and every value is bound to its place in a
+query, never written into the SQL:
+
+```
+@derive(Value)
+pub class Page(pub number: int, pub text: str, pub problem: str? = nil)
+    pub var documentId: int? = nil
+
+@derive(Value)
+pub class Document(pub owner: str, pub var name: str, …)
+    pub var id: int? = nil
+    pub var pages: [Page] = []
+
+fn documents() → Mapped<Document>
+    → Mapped<Document>("documents", d → d.toValue(), v → Document.fromValue(v)).owns("pages", pages(), "document_id", "number")
+
+Table<Document>(db, documents()).find("id = {id} and owner = {owner}")?     // → [Document], each with its pages
+
+fn savedIn(session: Session, sent: Document) → Result<Document, SqlError>   // db.session(s → savedIn(s, document))
+    let kept = session.table(documents())
+    let before = kept.find("owner = {sent.owner} and sha256 = {sent.sha256}")?
+    let known = before.first() ?? → kept.add(sent)
+    known.name = sent.name              // the same file again: what changed in the document that is there
+    known.savedAt = sent.savedAt        // is written when the session ends, and nothing says update
+    → Ok(known)
+```
+
+The names of the last five files a browser sent are also shown on the first page: they are kept in
+the browser's session, a cookie the site signs. `--server.secret <text>` (or the same in the environment)
 is the key it signs with; without one, a restart forgets them. A form on another site cannot send
 a file here: such a request is answered 403.
 With a certificate it answers over https:
@@ -77,7 +118,7 @@ It exits with 0 when the text was printed, 1 when the file could not be read, an
 command line was wrong. What it can and cannot read is what [`pdf`](../pdf) can.
 
 ```
-nv test                 # option parsing, and the site asked without a server
+nv test                 # option parsing, the store, and the site asked without a server
 tests/run.sh            # builds the program, runs it on tests/files/printed.pdf, and serves it to curl
 tests/signin.sh         # signs in through the Keycloak, as a browser and as a script (needs Docker; not part of run.sh)
 ```

@@ -8,7 +8,10 @@
  *
  *     GET  /            the form
  *     POST /text        the file of the form's field `document`, as a page
- *     POST /api/text    the same file, as JSON: name, version, pageCount, title, author, pages
+ *     POST /api/text    the same file, as JSON: id, name, version, pageCount, title, author, … and pages
+ *     GET  /documents/:id            a file that was read before, from the store
+ *     POST /documents/:id/forget     takes it out of the store
+ *     GET  /api/documents, GET /api/documents/:id, DELETE /api/documents/:id    the same for a script, as JSON
  *     GET  /static/…    the files of `static/`, which the pages name: the stylesheet and the picture
  *     GET  /login, GET /login/callback, POST /logout    with sign-in only: `web.auth.signin`
  *
@@ -19,47 +22,54 @@
  *
  *     layout.html   what every page stands in
  *     index.html    the form that takes a file; `problem` is what was wrong with the last one, `origin` where the
- *                   site is, `recent` the names of the files this browser sent before, `signIn` whether the site
- *                   has sign-in, `user` who is signed in (`user.name`), and `open` whether a file may be sent
- *     text.html     what a file holds: `name`, `version`, `pageCount`, `title`, `author` and `pages`
+ *                   site is, `recent` the names of the files this browser sent before, `documents` what the store has
+ *                   for whoever asks (each a `Document`), `keeper` whether those are everyone's, `signIn` whether the site has sign-in, `user`
+ *                   who is signed in (`user.name`), and `open` whether a file may be sent
+ *     text.html     what a file holds, a `Document` of `pdftext.store`: `id`, `name`, `version`, `pageCount`,
+ *                   `title`, `author` and `pages` (`number`, `text`, `problem`)
  *     error.html    an answer that went wrong: `status`, `message`, `path`
  *
- * A file is read from the request and forgotten with it. The names of the last five are kept in the
- * browser's session, a cookie the site signs, and nowhere on the server.
+ * The text of a file that was read is kept (`pdftext.store`), in the database that the option `store.path`
+ * names, until it is forgotten; the file itself is not. With sign-in a document is its sender's, and nobody
+ * else is shown it or can forget it, but one with the role `keeper`, who is shown the documents of all and
+ * who sent each; without sign-in, the documents are everyone's. The names of the last five
+ * files a browser sent are also in its session, a cookie the site signs.
  */
 
 import pdf
+import pdftext.store
 import web
 import web.auth.signin
+import std.hash
 import std.http
+import std.sql
+import std.time
 import std.toml
 import std.value
 
 /** The largest file the site takes, in bytes. */
 let LARGEST = 52428800
 
-/** One page of a document as the site shows it: its number from 1 and its text, or the `problem` in reading it. */
-fn pageOf(doc: Pdf, index: int) → Value
-    match doc.pageText(index)
-        Ok(text): → Map(["number": Int(index + 1), "text": Str(text)])
-        Err(e): → Map(["number": Int(index + 1), "text": Str(""), "problem": Str("{e}")])
+/** One page of a document: its text, or the problem in reading it. */
+fn pageOf(doc: Pdf, index: int) → Page
+    → match doc.pageText(index)
+        Ok(text): → Page(index + 1, text)
+        Err(e):   → Page(index + 1, "", "{e}")
 
-/** A document as the site shows it. */
-fn described(doc: Pdf, name: str) → Value
-    let pages = [pageOf(doc, i) for i in [0, doc.pageCount[]
-    → Map(["name": Str(name), "version": Str(doc.version), "pageCount": Int(doc.pageCount),
-        "title": Str(doc.title), "author": Str(doc.author), "pages": List(pages)])
-
-/** The document that a request brings in the field `document` of its form, described. */
-fn uploaded(req: Request) → Result<Value>
+/** The file that a request brings in the field `document` of its form, read, for an owner, who is called `sender`. */
+fn uploaded(req: Request, owner: str, sender: str) → Result<Document>
     let part = req.file("document") ?? → Err("choose a PDF file to read")
     if part.content == ""
         → Err("choose a PDF file to read")
     let doc = Pdf.parse(part.bytes)?
-    → Ok(described(doc, part.filename ?? "document.pdf"))
+    let name = part.filename ?? "document.pdf"
+    let document = Document(owner, name, sha256(part.content), doc.version, doc.pageCount, doc.title, doc.author, nowMs())
+    document.sender = sender
+    document.pages = [pageOf(doc, i) for i in [0, doc.pageCount[]
+    → Ok(document)
 
-/** The handlers of the site. They need the application for its pages. */
-class Site(app: App)
+/** The handlers of the site. They need the application for its pages, and the store for what was read. */
+class Site(app: App, store: Store)
     /** Sign-in, where the site has it. */
     var signIn: SignIn? = nil
 
@@ -75,31 +85,107 @@ class Site(app: App)
     fn recent(req: Request) → [str]
         → [name for name in (app.session(req)["recent"] ?? "").split("\n") if name ≠ ""]
 
+    /** Whose a file that a request brings is: the one signed in, by the provider's name for them; "" where there is no sign-in. */
+    fn owner(req: Request) → str
+        → signIn ?▷ _.user(req) ?▷ _.subject ?? ""
+
+    /** What that owner is called. */
+    fn sender(req: Request) → str
+        → signIn ?▷ _.user(req) ?▷ _.name ?? ""
+
+    /** Whether the one who asks has the role `keeper`, and so is shown the documents of all. */
+    fn keeper(req: Request) → bool
+        → signIn ?▷ _.user(req) ?▷ _.has("keeper") ?? false
+
+    /** The one who asks the store. */
+    fn asker(req: Request) → Asker
+        → Asker(owner(req), keeper(req))
+
+    /** The key in the address, `:id`; nil where it is no number. */
+    fn key(req: Request) → int?
+        → req.param("id") ?▷ _.toInt()
+
+    /** What went wrong in the store, on standard error: the one who asked is told only that something did. */
+    fn failed(what: str, e: SqlError) → Response
+        eprintln("pdftext: {what}: {e.message()}")
+        → Response.error(500, "the store could not be reached")
+
+    /** What the store has for whoever asks, the latest first; nothing where it cannot be asked, which is said on standard error. */
+    fn saved(req: Request) → [Value]
+        match store.findAll(asker(req))
+            Ok(documents): → [d.toValue() for d in documents]
+            Err(e):
+                eprintln("pdftext: listing the store: {e.message()}")
+                → []
+
     fn form(req: Request, problem: str, status: int) → Response
         let names = List([Str(name) for name in recent(req)])
         let origin = Str("http://{req.header("Host") ?? "localhost:8080"}")
         let who = user(req)
         let open = Bool(signIn == nil ∨ ¬who.isNil())
-        → app.page("index.html", Map(["origin": origin, "problem": Str(problem), "recent": names, "signIn": Bool(signIn ≠ nil), "user": who, "open": open]), status)
+        let stored = List(if open == Bool(true) then saved(req) else [])
+        → app.page("index.html", Map(["origin": origin, "problem": Str(problem), "recent": names, "documents": stored, "keeper": Bool(keeper(req)), "signIn": Bool(signIn ≠ nil), "user": who, "open": open]), status)
 
     fn index(req: Request) → Response
         → form(req, "", 200)
 
-    fn read(req: Request, document: Value) → Response
-        let name = document.strAt("name") ?? ""
-        let names = [name] + [n for n in recent(req) if n ≠ name]
+    /** A document as a page, its name the first of those this browser is shown. */
+    fn shown(req: Request, document: Document) → Response
+        let names = [document.name] + [n for n in recent(req) if n ≠ document.name]
         app.session(req)["recent"] = names.take(5).join("\n")
-        → app.page("text.html", document)
+        → app.page("text.html", document.toValue())
 
+    /** A document kept, and what `answer` makes of it as it is kept. */
+    fn saving(document: Document, answer: fn(Document) → Response) → Response
+        → match store.save(document)
+            Ok(stored): → answer(stored)
+            Err(e):     → failed("keeping a document", e)
+
+    /** `POST /text`: the file of the form, kept and shown. */
     fn text(req: Request) → Response
-        match uploaded(req)
-            Ok(document): → read(req, document)
-            Err(e): → form(req, "{e}", 422)
+        → match uploaded(req, owner(req), sender(req))
+            Ok(document): → saving(document, stored → shown(req, stored))
+            Err(e):      → form(req, "{e}", 422)
 
+    /** `POST /api/text`: the same, as JSON. */
     fn api(req: Request) → Response
-        match uploaded(req)
-            Ok(document): → Response.json(document)
-            Err(e): → Response.json(Map(["error": Str("{e}")]), 422)
+        → match uploaded(req, owner(req), sender(req))
+            Ok(document): → saving(document, stored → Response.json(stored.toValue()))
+            Err(e):      → Response.json(Map(["error": Str("{e}")]), 422)
+
+    /** `GET /documents/:id`: a document of the store, as the page of a file that was just read. */
+    fn one(req: Request) → Response
+        let id = key(req) ?? → Response.error(404)
+        match store.find(asker(req), id)
+            Ok(found): → found ?▷ app.page("text.html", _.toValue()) ?? Response.error(404)
+            Err(e): → failed("reading a document", e)
+
+    /** `POST /documents/:id/forget`: out of the store, and back to the first page. */
+    fn delete(req: Request) → Response
+        let id = key(req) ?? → Response.error(404)
+        match store.delete(asker(req), id)
+            Ok(gone): → if gone then Response.redirect("/") else Response.error(404)
+            Err(e): → failed("forgetting a document", e)
+
+    /** `GET /api/documents`: what the store has for whoever asks. */
+    fn apiList(req: Request) → Response
+        match store.findAll(asker(req))
+            Ok(documents): → Response.json(List([d.toValue() for d in documents]))
+            Err(e): → failed("listing the store", e)
+
+    /** `GET /api/documents/:id`. */
+    fn apiOne(req: Request) → Response
+        let id = key(req) ?? → Response.error(404)
+        match store.find(asker(req), id)
+            Ok(found): → found ?▷ Response.json(_.toValue()) ?? Response.error(404)
+            Err(e): → failed("reading a document", e)
+
+    /** `DELETE /api/documents/:id`. */
+    fn apiDelete(req: Request) → Response
+        let id = key(req) ?? → Response.error(404)
+        match store.delete(asker(req), id)
+            Ok(gone): → if gone then Response.json(Map(["forgotten": Int(id)])) else Response.error(404)
+            Err(e): → failed("forgetting a document", e)
 
 /**
  * The site: its pages and its routes, not yet listening. The pages are the files of the directory
@@ -108,9 +194,11 @@ class Site(app: App)
  * With `reload` they are read again for every page, so that a change shows without a restart.
  * With `settings` that name an identity provider (`oauth.issuer`, `oauth.client`, `oauth.secret`),
  * the site has sign-in, and reads a file only for one who is signed in.
+ * What is read is kept in the database that `store.path` of the settings names, which is made if it
+ * is not there; without settings, as in a test, in one in memory.
  *
  * Err: the directory is in neither place, or one of its files is not a template; the message says which.
- *     With sign-in: the provider cannot be reached, or is not the one named.
+ *     The database cannot be opened or made. With sign-in: the provider cannot be reached, or is not the one named.
  */
 pub fn site(templates: str, reload: bool, settings: Settings? = nil) → Result<App>
     let app = App("pdftext")
@@ -118,10 +206,18 @@ pub fn site(templates: str, reload: bool, settings: Settings? = nil) → Result<
     app.reload = reload
     app.templatesFrom(templates)?
     app.files("/static", "static")
-    let pages = Site(app)
+    let path = settings ?▷ _.text("store.path") ?? ""
+    let opened = Store.open(path)
+    let store = opened.value() ?? → Err("the store {path} cannot be opened: {opened.error() ?▷ _.message() ?? ""}")
+    let pages = Site(app, store)
     if let given = settings
         pages.signIn = SignIn.configured(app, given)?
     app.get("/", pages.index)
     app.post("/text", pages.guarded(pages.text))
     app.post("/api/text", pages.guarded(pages.api))
+    app.get("/documents/:id", pages.guarded(pages.one))
+    app.post("/documents/:id/forget", pages.guarded(pages.delete))
+    app.get("/api/documents", pages.guarded(pages.apiList))
+    app.get("/api/documents/:id", pages.guarded(pages.apiOne))
+    app.delete("/api/documents/:id", pages.guarded(pages.apiDelete))
     → Ok(app)

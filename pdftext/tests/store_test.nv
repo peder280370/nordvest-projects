@@ -1,0 +1,97 @@
+import pdftext.store
+import std.sql
+import std.test
+
+/** A file of `pages` pages as it was read, for an owner; `digest` stands for the file's SHA-256. */
+fn reading(owner: str, digest: str, name: str, pages: int) → Document
+    let document = Document(owner, name, digest, "1.7", pages, "A title", "", 1000)
+    document.sender = owner.upper()
+    document.pages = [Page(n, "page {n} of {name}") for n in [1, pages]]
+    → document
+
+fn memory() → Store
+    → Store.open("").value() ?? panic("no store in memory")
+
+/** The key the store gave a document; 0 where it saved none. */
+fn saved(store: Store, document: Document) → int
+    let stored = store.save(document).value() ?? → 0
+    → stored.id ?? 0
+
+@test
+fn aDocumentComesBackAsItWentIn()
+    let store = memory()
+    let id = saved(store, reading("ada", "digest-1", "a.pdf", 3))
+    assertEq(id, 1)
+    let back = (store.find(Asker("ada"), id) ?? nil) ?? → fail("it is not there")
+    assertEq(back.name, "a.pdf")
+    assertEq(back.pageCount, 3)
+    assertEq(back.id ?? 0, 1)
+    assertEq([p.number for p in back.pages], [1, 2, 3])
+    assertEq(back.pages[2].text, "page 3 of a.pdf")
+    assertTrue(∀ p ∈ back.pages: p.documentId == id ∧ p.problem == nil)
+
+@test
+fn aPageThatCouldNotBeReadKeepsItsProblem()
+    let store = memory()
+    let broken = Document("", "b.pdf", "digest-2", "1.4", 1, "", "", 1000)
+    broken.pages = [Page(1, "", "pdf: a font is missing")]
+    let id = saved(store, broken)
+    let back = (store.find(Asker(""), id) ?? nil) ?? → fail("it is not there")
+    assertEq(back.pages[0].problem ?? "", "pdf: a font is missing")
+
+@test
+fn anOwnerReachesNoOthersDocuments()
+    let store = memory()
+    let adas = saved(store, reading("ada", "digest-1", "a.pdf", 1))
+    let bobs = saved(store, reading("bob", "digest-1", "a.pdf", 1))
+    assertTrue(adas ≠ bobs)
+    assertTrue((store.find(Asker("bob"), adas) ?? nil) == nil)
+    assertEq(store.delete(Asker("bob"), adas) ?? true, false)
+    assertEq((store.findAll(Asker("bob")) ?▷ _.length) ?? -1, 1)
+    assertEq((store.findAll(Asker("eve")) ?▷ _.length) ?? -1, 0)
+    assertTrue((store.find(Asker("ada"), adas) ?? nil) ≠ nil)
+
+@test
+fn aKeeperReachesEveryonesDocuments()
+    let store = memory()
+    let adas = saved(store, reading("ada", "digest-1", "a.pdf", 1))
+    let bobs = saved(store, reading("bob", "digest-2", "b.pdf", 2))
+    let keeper = Asker("bob", keeper: true)
+    let all = store.findAll(keeper) ?? []
+    assertEq(["{d.name} from {d.sender}" for d in all], ["b.pdf from BOB", "a.pdf from ADA"])
+    assertTrue(∀ d ∈ all: d.pages.isEmpty())
+    assertEq((store.find(keeper, adas) ?? nil) ?▷ _.owner ?? "", "ada")
+    assertEq(store.delete(keeper, adas) ?? false, true)
+    assertEq([d.id ?? 0 for d in store.findAll(Asker("ada")) ?? []], [])
+    assertEq([d.id ?? 0 for d in store.findAll(Asker("bob")) ?? []], [bobs])
+
+@test
+fn theSameFileOfTheSameOwnerIsOneDocument()
+    let store = memory()
+    let first = saved(store, reading("ada", "digest-1", "a.pdf", 2))
+    let again = store.save(reading("ada", "digest-1", "renamed.pdf", 2)).value() ?? → fail("it was not kept")
+    assertEq(again.id ?? 0, first)
+    assertEq(again.name, "renamed.pdf")
+    assertEq(len(again.pages), 2)
+    let all = store.findAll(Asker("ada")) ?? []
+    assertEq([d.name for d in all], ["renamed.pdf"])
+
+@test
+fn whatAnOwnerIsCalledIsNeverSql()
+    let store = memory()
+    let stranger = "ada' or '1'='1"
+    _ = saved(store, reading("ada", "digest-1", "a.pdf", 1))
+    assertEq((store.findAll(Asker(stranger)) ?▷ _.length) ?? -1, 0)
+    _ = saved(store, reading(stranger, "x'); drop table documents; --", "b'); drop table pages; --.pdf", 1))
+    assertEq([d.name for d in store.findAll(Asker(stranger)) ?? []], ["b'); drop table pages; --.pdf"])
+    assertEq((store.findAll(Asker("ada")) ?▷ _.length) ?? -1, 1)
+
+@test
+fn forgettingTakesThePagesToo()
+    let store = memory()
+    let id = saved(store, reading("ada", "digest-1", "a.pdf", 4))
+    assertEq(store.delete(Asker("ada"), id) ?? false, true)
+    assertTrue((store.find(Asker("ada"), id) ?? nil) == nil)
+    let fresh = saved(store, reading("ada", "digest-1", "a.pdf", 4))
+    assertTrue(fresh ≠ id)
+    assertEq((store.find(Asker("ada"), fresh) ?? nil) ?▷ _.pages.length ?? 0, 4)
