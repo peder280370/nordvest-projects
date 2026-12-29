@@ -16,7 +16,7 @@ working code.
 | `pdf` | library | the text of the pages of a PDF file, for a small subset of the format | `flate` |
 | `web` | library | a web application over `std.http`: routes, pages from templates, error pages, settings | |
 | `pdftext` | program | prints the text of a PDF file, or shows it in a browser (`--serve`) and keeps what it read in a database (`std.sql`, PostgreSQL) | `pdf`, `web` |
-| `tracer` | program | renders scenes on the graphics processor as PNG pictures | `flate` |
+| `tracer` | program | renders scenes on the graphics processor as PNG pictures | |
 
 The compiler's checkout is expected beside this one, at `../nordvest-lang`. Its `CLAUDE.md` has
 the language reference, its `docs/status.md` what runs and the known limits, and its
@@ -42,7 +42,7 @@ pdftext/tests/run.sh      # builds pdftext, runs it on a real PDF file, and serv
 ```
 
 After a change, run `nv check` and `nv test` in the project and in the projects that depend on
-it (`flate` → `pdf` → `pdftext`, `web` → `pdftext`, and `flate` → `tracer`), then `pdftext/tests/run.sh`. Run
+it (`flate` → `pdf` → `pdftext`, `web` → `pdftext`; `tracer` stands alone), then `pdftext/tests/run.sh`. Run
 `tracer`'s tests with `NV_GPU=off` as well. The proofs that must keep going
 through: `flate/src/adler.nv`, `pdf/src/parser.nv`, `pdf/src/filters.nv`.
 

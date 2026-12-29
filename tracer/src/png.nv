@@ -6,32 +6,13 @@
  *     let picture = Png.decode(bytes)?                   // .width, .height, .pixels
  *
  * Each row is written under the filter that leaves the least, and the rows
- * are compressed with `flate`.
+ * are compressed by `Zlib` of `std.archive`; the checksum of a chunk is
+ * `crc32Bytes` of `std.hash`.
  */
 
-import flate.zlib
+import std.archive
 import std.bytes
-
-/** The table of CRC-32 (the polynomial 0xEDB88320), one entry for each byte. */
-fn crcTable() → [int]
-    var table: [int] = []
-    for n in [0, 256[
-        var c = n
-        for k in [0, 8[
-            c = if c & 1 == 1 then 0xEDB88320 ⊕ (c >> 1) else c >> 1
-        table.push(c)
-    → table
-
-let CRC = crcTable()
-
-/** The CRC-32 of the bytes, as PNG and zip compute it. */
-pub fn crc32Of(bytes: [int]) → int
-    example crc32Of([73, 69, 78, 68]) == 0xAE426082
-    example crc32Of([]) == 0
-    var c = 0xFFFFFFFF
-    for b in bytes
-        c = CRC[(c ⊕ b) & 255] ⊕ (c >> 8)
-    → c ⊕ 0xFFFFFFFF
+import std.hash
 
 /** A chunk: its length, its four-letter kind, its data, and the checksum of the last two. */
 fn chunk(kind: str, data: Bytes) → Bytes
@@ -40,7 +21,7 @@ fn chunk(kind: str, data: Bytes) → Bytes
     let out = Bytes()
     out.appendU32(data.length)
     out.appendBytes(body)
-    out.appendU32(crc32Of(body.toArray()))
+    out.appendU32(crc32Bytes(body))
     → out
 
 /** The byte of a filtered row: what is left of `value` when `guess` is taken from it. */
@@ -191,7 +172,8 @@ pub fn decodePng(file: Bytes) → Result<Decoded>
     if file[24] ≠ 8 ∨ (kind ≠ 2 ∧ kind ≠ 6) ∨ file[28] ≠ 0
         → Err("png: only pictures of eight bits a colour, not interlaced, are read")
     let step = if kind == 2 then 3 else 4
-    let packed = Zlib.decompress(chunksOf(file, "IDAT"))?
+    // No more is expanded than the picture takes, whatever the data would grow to.
+    let packed = Zlib.expand(chunksOf(file, "IDAT"), limit: height * (width * step + 1)) ?? → Err("png: the data is damaged, or more than {width} by {height} takes")
     if packed.length ≠ height * (width * step + 1)
         → Err("png: the data is {packed.length} bytes, not what {width} by {height} takes")
     let bytes = unfiltered(packed.toArray(), width, height, step)

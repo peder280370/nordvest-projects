@@ -13,7 +13,7 @@ language and its tools.
 | [`pdf`](pdf) | library | Reads PDF files: the text of their pages, for a small subset of the format | `flate` |
 | [`web`](web) | library | A web application over `std.http`: routes, pages from templates, error pages, settings | |
 | [`pdftext`](pdftext) | program | Prints the text of a PDF file, or shows it in a browser (`--serve`) | `pdf`, `web` |
-| [`tracer`](tracer) | program | Renders scenes on the graphics processor as PNG pictures | `flate` |
+| [`tracer`](tracer) | program | Renders scenes on the graphics processor as PNG pictures | |
 
 Each project is a Nordvest package: a directory with an `nv.pkg`, its sources in `src/` and its
 tests in `tests/`. Each names what it depends on as it is released, a tag of this repository, and

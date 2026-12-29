@@ -79,7 +79,7 @@ surface), and is worth far more: `box` at 64 paths is cleaner than it was at 409
 | `scene` | `Scene`, and `pack`, which lays it out in `Buffer`s for the kernel |
 | `trace` | the kernel: chance, where a ray meets a shape, the walk of the tree, what a material does, the lamps, `radiance`, and what the denoiser needs |
 | `render` | `Renderer` (passes of a few paths a point) and `Film` (light into a picture, `denoised`) |
-| `png` | `Png.encode` and `Png.decode`: rows under PNG's filters, compressed with `flate` |
+| `png` | `Png.encode` and `Png.decode`: rows under PNG's filters, compressed by `Zlib` of `std.archive` |
 | `scenes` | the scenes by name, and `modelScene` |
 | `options`, `main` | the command line |
 

@@ -1,6 +1,7 @@
 import tracer.png
-import flate.zlib
+import std.archive
 import std.bytes
+import std.hash
 import std.test
 
 /** A picture two points wide and one high: red, then blue. */
@@ -30,7 +31,7 @@ fn theDataInflatesToTheRows()
     let file = twoPoints()
     // IDAT follows the 8 bytes of the signature and the 25 of IHDR: 4 of length, 4 of name, then the data.
     let length = file.u32(33)
-    let data = Zlib.decompress(file.slice(41, 41 + length)) ?? → fail("the data is no zlib stream")
+    let data = Zlib.expand(file.slice(41, 41 + length)) ?? → fail("the data is no zlib stream")
     assertEq(data.toArray(), [0, 255, 0, 0, 0, 0, 255])
 
 @test
@@ -54,6 +55,14 @@ fn otherFilesAreRefused()
     assertEq(Png.decode(file).error(), "png: only pictures of eight bits a colour, not interlaced, are read")
 
 @test
-fn checksumsOfKnownTexts()
-    assertEq(crc32Of("123456789".bytes()), 0xCBF43926)
-    assertEq(crc32Of("IEND".bytes()), 0xAE426082)
+fn aChunkCarriesTheChecksumOfItsNameAndData()
+    let file = twoPoints()
+    // IHDR: 4 bytes of length, then the 4 of its name and 13 of data that the checksum is of.
+    assertEq(file.u32(29), crc32Bytes(file.slice(12, 29)))
+
+@test
+fn dataThatWouldGrowPastThePictureIsRefused()
+    let file = twoPoints()
+    // The header now says one point where the data holds two.
+    file[19] = 1
+    assertEq(Png.decode(file).error(), "png: the data is damaged, or more than 1 by 1 takes")

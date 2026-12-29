@@ -37,6 +37,11 @@
  *     headers       every answer says what a browser is to hold it to (`app.headers`): its type is not to be
  *                   guessed, no other site shows it in a frame, and what a link from it tells the next site
  *                   is the site and not the page. Over https the browser is told to come back by https only.
+ *     stopping      app.run and app.serve return when the program is told to end (Ctrl-C, `kill`), with the
+ *                   answers under way still given, so that what follows them in the program runs
+ *     compression   an answer that is text (a page, a style sheet, a script, JSON) of a kilobyte or more is sent
+ *                   as gzip to a browser that takes it, which is every one; pictures and the like are
+ *                   packed already and go as they are. `app.compress = false` leaves it to a proxy in front.
  *
  * A site is put together first and answers afterwards. Requests are answered by many tasks at once, so
  * adding a route, a page or a trusted site after the first request is refused with a panic that says so.
@@ -156,6 +161,12 @@ pub class App(pub name: str)
     pub var log: bool = true
     pub var maxBody: int = 10485760
     pub var reload: bool = false
+    /**
+     * Whether text is sent as gzip to one who takes it (`compressed` of std.http). Set it to false where a
+     * proxy in front of the site compresses, and for a site whose pages hold a secret beside words that
+     * whoever asks may choose: over https the size of such a page tells of the secret, a little with each try.
+     */
+    pub var compress: bool = true
     /**
      * The key that sessions are signed with. As it stands it is made anew each time the program starts,
      * so that every session ends when the program does; a site that is to keep them sets a text of its own,
@@ -374,7 +385,7 @@ pub class App(pub name: str)
         → response
 
     /**
-     * The answer to a request, as the server would give it: through the log, the session, the error pages,
+     * The answer to a request, as the server would give it: through the log, compression, the session, the error pages,
      * the refusal of other sites, the catching of panics, and then the routes. This is the application as a
      * `Handler`, and how a test asks it.
      */
@@ -385,7 +396,8 @@ pub class App(pub name: str)
         let own: Handler = r → guarded(routes, r)
         let pages: Handler = r → explained(own, r)
         let sessions: Handler = r → remembered(pages, r)
-        let whole: Handler = r → held(sessions, r)
+        let plain: Handler = r → held(sessions, r)
+        let whole: Handler = if compress then compressed(plain) else plain
         → if log then logged(whole)(request) else whole(request)
 
     // ── Serving ───────────────────────────────────────────────────────────────
@@ -407,13 +419,16 @@ pub class App(pub name: str)
         → s.start(host, port)
 
     /**
-     * Listens, says where on standard output, and answers until `stop` is called. Gives the port.
+     * Listens, says where on standard output, and answers until `stop` is called or the program is told
+     * to end: by Ctrl-C in its terminal, or by what `kill` and a service manager send. It then returns, so
+     * what the program has after it (closing a database, a last line in a log) runs. Gives the port.
      *
      * Err: the port cannot be listened on.
      * aka: listen
      */
     pub fn run(host: str, port: int) → Result<int, NetError>
         let bound = start(host, port)?
+        server?.stopOn()
         println("{name}: listening on {if identity == nil then "http" else "https"}://{host}:{bound}")
         wait()
         → Ok(bound)

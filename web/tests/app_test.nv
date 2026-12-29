@@ -1,7 +1,11 @@
 import web
 import std.fs
+import std.archive
+import std.bytes
 import std.crypto
 import std.http
+import std.signal
+import std.time
 import std.test
 import std.toml
 import std.value
@@ -79,6 +83,63 @@ fn aPageThatIsNotThereIsA500()
 @test
 fn anAnswerThatIsNotAnErrorIsLeftAlone()
     assertEq(site(true).handle(browser("/api/thing")).text, "\{\"ok\":true}")
+
+fn long(req: Request) → Response
+    → Response.html("<ul>{"<li>blåbær og fløte</li>" * 200}</ul>")
+
+@test
+fn aPageIsSentAsGzipToOneWhoTakesIt()
+    let app = site(true)
+    app.get("/long", long)
+    app.get("/picture", req → Response.binary(Bytes.zeros(4000), "image/png"))
+    let plain = app.handle(browser("/long"))
+    let asked = Request.of("GET", "/long", headers: ["Accept": "text/html", "Accept-Encoding": "gzip, br"])
+    let packed = app.handle(asked)
+    assertEq(plain.header("Content-Encoding"), nil)
+    assertEq(packed.header("Content-Encoding"), "gzip")
+    assertEq(packed.header("Vary"), "Accept-Encoding")
+    assertTrue(packed.size < plain.size ÷ 10)
+    assertTrue(Gzip.expand(packed.bytes).value() ?▷ _.equals(plain.bytes) ?? false)
+    // The headers a browser is held to are on the packed answer as on any other.
+    assertEq(packed.header("X-Content-Type-Options"), "nosniff")
+    // A short answer and a picture go as they are, and so does everything of a site that says so.
+    assertEq(app.handle(Request.of("GET", "/api/thing", headers: ["Accept-Encoding": "gzip"])).header("Content-Encoding"), nil)
+    assertEq(app.handle(Request.of("GET", "/picture", headers: ["Accept-Encoding": "gzip"])).header("Content-Encoding"), nil)
+    let other = site(true)
+    other.compress = false
+    other.get("/long", long)
+    assertEq(other.handle(asked).header("Content-Encoding"), nil)
+
+@test
+fn aBrowserIsGivenThePageItWasMeantToSee()
+    let app = site(true)
+    app.get("/long", long)
+    let port = app.start("127.0.0.1", 0) ?? -1
+    defer app.stop()
+    match Http.get("http://127.0.0.1:{port}/long")
+        Ok(r): assertTrue(r.text.contains("blåbær og fløte") ∧ r.text.length == app.handle(browser("/long")).text.length)
+        Err(m): fail("{m}")
+    match Http.get("http://127.0.0.1:{port}/long", headers: ["Accept-Encoding": "gzip"])
+        Ok(r): assertTrue(Gzip.marked(r.bytes) ∧ r.header("Content-Encoding") == "gzip")
+        Err(m): fail("{m}")
+
+fn ran(app: App) → int
+    → app.run("127.0.0.1", 0) ?? -1
+
+@test
+fn aSiteThatRunsEndsWhenTheProgramIsToldTo()
+    let app = site(true)
+    let running = spawn ran(app)
+    var tries = 0
+    while app.port == nil ∧ tries < 200
+        sleepMs(10)
+        tries += 1
+    let port = app.port ?? → fail("the site did not start")
+    assertTrue(Http.get("http://127.0.0.1:{port}/hello/Bo").isOk())
+    sleepMs(50)
+    assertTrue(Signals.raise(Signal.Terminate))
+    assertEq(running.wait(), port)
+    assertTrue(Http.get("http://127.0.0.1:{port}/").isErr())
 
 @test
 fn theSiteIsServedAndStopped()

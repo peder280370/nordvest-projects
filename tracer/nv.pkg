@@ -2,6 +2,3 @@ name = "tracer"
 version = "0.1.0"
 description = "A path tracer on the graphics processor: scenes of spheres, planes and boxes as PNG pictures"
 entry = "main.nv"
-
-[dependencies]
-flate = { git = "https://github.com/peder280370/nordvest-projects", version = "0.2.0", dir = "flate" }
