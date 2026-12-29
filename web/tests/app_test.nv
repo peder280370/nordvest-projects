@@ -212,6 +212,44 @@ fn filesOfADirectoryAreServedAndNotSentTwice()
     for path in ["%2F" + whole.removePrefix("/"), whole.replace("/", "%2F"), "%2e%2e/nv.pkg", "x%2F..%2F..%2Fnv.pkg", ".env"]
         assertEq(app.handle(Request.of("GET", "/static/" + path)).status, 404)
 
+@test
+fn aPartOfAFileIsGivenToOneWhoAsksForIt()
+    mkdir("nv_web_parts")
+    writeText("nv_web_parts/film.bin", "0123456789" * 30000)
+    defer _ = rm("nv_web_parts/film.bin") + rm("nv_web_parts")
+    let app = site(true)
+    app.files("/static", "nv_web_parts")
+    let port = app.start("127.0.0.1", 0) ?? -1
+    defer app.stop()
+    let at = "http://127.0.0.1:{port}/static/film.bin"
+    match Http.get(at, headers: ["Range": "bytes=299995-"])
+        Ok(r): assertTrue(r.status == 206 ∧ r.text == "56789" ∧ r.header("Content-Range") == "bytes 299995-299999/300000", "{r.status} {r.text}")
+        Err(m): fail("{m}")
+    assertEq(Http.get(at) ?▷ _.size, Ok(300000))
+    assertEq(Http.get(at, headers: ["Range": "bytes=300000-"]) ?▷ _.status, Ok(416))
+
+/** What a request brings, written to a file as it comes. */
+fn taken(req: Request) → Response
+    match req.saveTo("nv_web_upload.bin", 1000000)
+        Ok(n): → Response.text("took {n}")
+        Err(why): → Response.error(413, "{why}")
+
+@test
+fn aBodyLargerThanTheSiteHoldsIsTakenAPieceAtATime()
+    let app = site(true)
+    app.maxBody = 1000
+    app.streams = r → r.path == "/upload"
+    app.put("/upload", req → taken(req))
+    app.put("/held", req → Response.text("held {req.body.byteLength}"))
+    writeText("nv_web_sent.bin", "abcdefghij" * 50000)
+    defer _ = rm("nv_web_sent.bin") + rm("nv_web_upload.bin")
+    let port = app.start("127.0.0.1", 0) ?? -1
+    defer app.stop()
+    assertEq(Http.upload("http://127.0.0.1:{port}/upload", "nv_web_sent.bin", "application/octet-stream") ?▷ _.text, Ok("took 500000"))
+    assertTrue(readText("nv_web_upload.bin") == readText("nv_web_sent.bin"), "what was taken is what was sent")
+    // Any other route has its body read first, and held to the limit.
+    assertEq(Http.upload("http://127.0.0.1:{port}/held", "nv_web_sent.bin", "application/octet-stream") ?▷ _.status, Ok(413))
+
 // ── Sessions ──────────────────────────────────────────────────────────────────
 
 /** A site that counts the visits of each browser, and forgets them when asked. */

@@ -150,7 +150,8 @@ pub fn located(directory: str) → str?
  * A web application: its routes, its pages, and the server that answers with them.
  *
  * `name` is what its lines on standard error begin with. Set `log` to false for no line for each request,
- * `maxBody` for the largest body, in bytes, a request may bring (10 MB as it stands), and `reload` to have
+ * `maxBody` for the largest body, in bytes, a request may bring (10 MB as it stands), `streams` for the
+ * requests whose bodies their routes read a piece at a time, whatever their length, and `reload` to have
  * the directories of pages read again for every page, so that a change to one shows without a restart.
  */
 pub class App(pub name: str)
@@ -160,6 +161,13 @@ pub class App(pub name: str)
     pub let templates: Templates = Templates()
     pub var log: bool = true
     pub var maxBody: int = 10485760
+    /**
+     * Which requests are handed to their route before their bodies are read, as `r → r.path.startsWith("/upload")`:
+     * such a one has no `body`, and its handler takes what comes a piece at a time with `req.saveTo(path, limit)` or
+     * `req.pieces()`, so a file larger than memory, and larger than `maxBody`, can be sent to the site. A form
+     * (`req.form`) is read from a body that was held, so not from these.
+     */
+    pub var streams: Chooser? = nil
     pub var reload: bool = false
     /**
      * Whether text is sent as gzip to one who takes it (`compressed` of std.http). Set it to false where a
@@ -414,6 +422,7 @@ pub class App(pub name: str)
             → Err(Other("sign the sessions of {name}", "the secret is {secret.length} characters, and one of fewer than 32 can be found by trying; `Secret.token()` makes one"))
         let s = Server(self.handle)
         s.maxBody = maxBody
+        s.streams = streams
         s.identity = identity
         server = s
         → s.start(host, port)
