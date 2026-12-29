@@ -7,6 +7,12 @@ libraries in the language with an installed `nv`: packages, dependencies, tests 
 They are test material, not products. Each does a small part of its job, chosen to exercise the
 language and its tools.
 
+![A gallery, with three pictures by the same program on its wall](tracer/pictures/gallery.png)
+
+This picture was made by one of them: [`tracer`](tracer) followed the light of the room on the
+graphics processor and wrote the PNG file, and the three pictures on the wall are its own, of
+other scenes (`./tracer gallery --denoise`).
+
 | Project | Kind | What it does | Depends on |
 |---|---|---|---|
 | [`flate`](flate) | library | Compression: deflate and inflate (RFC 1951), the zlib format, Adler-32 | |
@@ -32,8 +38,9 @@ nv run -- some.pdf        # build and run: the text of the file
 nv build                  # writes ./pdftext
 ```
 
-`tracer` is the other program (`nv build --release`, then `./tracer`; its
-[README](tracer) shows the pictures). In any of the five:
+`tracer` is the other program (`nv build --release`, then `./tracer`, which writes `spheres.png`;
+`./tracer --list` names the scenes, and its [README](tracer) shows a picture of each). In any of
+the five:
 
 ```
 nv check                  # compile errors, without building
