@@ -10,7 +10,7 @@ fn knownChecksums()
 fn longInputStaysInRange()
     // 100 000 bytes of 255: the sums wrap many times.
     let sum = adler32([255 for i in [0, 100000[])
-    assertTrue(0 ≤ sum ∧ sum < 2^32)
+    assertTrue(0 ≤ sum < 2^32)
 
 @test
 fn aByteOutOfRangeIsRefused()

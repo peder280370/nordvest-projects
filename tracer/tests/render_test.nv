@@ -48,7 +48,7 @@ fn aWhiteRoomReturnsLessLightThanItsLampGives()
     let film = Renderer(32, 32).render(scene, 64)
     let middle = film.sum[16 * 32 + 16]
     let level = middle[0] / 64.0
-    assertTrue(level > 0.05 ∧ level < 0.6)
+    assertTrue(0.05 < level < 0.6)
 
 @test
 fn thePictureIsTheSameOnEveryRun()
@@ -59,7 +59,7 @@ fn thePictureIsTheSameOnEveryRun()
     let second = Renderer(48, 32, 4).render(scene, 16).picture()
     // In passes of 8 or of 4, the paths are the same paths.
     assertEq(first.toArray(), second.toArray())
-    assertTrue(mean(first) > 20.0 ∧ mean(first) < 250.0)
+    assertTrue(20.0 < mean(first) < 250.0)
 
 @test
 fn moreExposureIsBrighter()
@@ -93,7 +93,7 @@ fn theTreeFindsTheShapeInFront()
     assertEq(film.colour[16 * 33 + 16][0], 1.0)
     // Around it the wall is seen, 8 away and more, and nothing is in between.
     let far = [film.surface[i][3] for i in [0, 33 * 33[]
-    assertTrue(far.count(d → d > 7.5 ∧ d < 9.5) > 300)
+    assertTrue(far.count(d → 7.5 < d < 9.5) > 300)
     assertTrue(∀ d ∈ far: d == 0.0 ∨ d < 4.0 ∨ d > 7.5)
 
 @test

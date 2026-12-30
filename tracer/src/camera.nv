@@ -18,7 +18,7 @@ import tracer.vec
 @builder
 pub class Camera(pub from: Vec3, pub at: Vec3, pub up: Vec3 = Vec3(0.0, 1.0, 0.0), pub fov: float = 40.0,
                  pub aperture: float = 0.0, pub focus: float = 0.0)
-    requires fov > 0.0 ∧ fov < 180.0
+    requires 0.0 < fov < 180.0
     requires aperture ≥ 0.0 ∧ focus ≥ 0.0
 
     /** How far away the camera is sharp. */

@@ -24,7 +24,7 @@ pub class Picture(pub width: int, pub height: int, pub points: [Color])
 
     /** The point `x` from the left and `y` from the top. */
     pub fn at(x: int, y: int) → Color
-        requires 0 ≤ x ∧ x < width ∧ 0 ≤ y ∧ y < height
+        requires 0 ≤ x < width ∧ 0 ≤ y < height
         → points[y * width + x]
 
     /** The picture that the points 0xRRGGBB of a screen show. */

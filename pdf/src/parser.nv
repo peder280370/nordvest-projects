@@ -27,16 +27,16 @@ pub pure fn isDelimiter(b: int) → bool
  * Gives -1 for a byte that is not one.
  */
 pub pure fn hexValue(b: int) → int
-    ensures -1 ≤ result ∧ result ≤ 15
+    ensures -1 ≤ result ≤ 15
     example hexValue(57) == 9
     example hexValue(70) == 15
     example hexValue(102) == 15
     example hexValue(71) == -1
-    if 48 ≤ b ∧ b ≤ 57
+    if 48 ≤ b ≤ 57
         → b - 48
-    if 65 ≤ b ∧ b ≤ 70
+    if 65 ≤ b ≤ 70
         → b - 55
-    if 97 ≤ b ∧ b ≤ 102
+    if 97 ≤ b ≤ 102
         → b - 87
     → -1
 

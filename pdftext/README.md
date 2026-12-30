@@ -65,7 +65,7 @@ pub class Document(pub owner: str, pub var name: str, …)
     pub var pages: [Page] = []
 
 fn documents() → Mapped<Document>
-    → Mapped<Document>("documents", d → d.toValue(), v → Document.fromValue(v)).owns("pages", pages(), "document_id", "number")
+    → Mapped<Document>("documents", Document.fromValue).owns("pages", pages(), "document_id", "number")
 
 Table<Document>(db, documents()).find("id = {id} and owner = {owner}")?     // → [Document], each with its pages
 

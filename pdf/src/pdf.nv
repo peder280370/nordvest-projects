@@ -72,7 +72,7 @@ pub class Pdf(doc: Document, pages: [PdfObject])
      * panics: `index` is not in [0, pageCount[.
      */
     pub fn pageText(index: int) → Result<str>
-        requires 0 ≤ index ∧ index < pageCount
+        requires 0 ≤ index < pageCount
         let page = pages[index]
         → Ok(textOf(content(page)?, fonts(page)))
 

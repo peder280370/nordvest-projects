@@ -83,11 +83,11 @@ fn reach(who: Asker) → Sql
     → "owner = {who.owner}"
 
 fn pages() → Mapped<Page>
-    → Mapped<Page>("pages", p → p.toValue(), v → Page.fromValue(v)).keyedBy(["document_id", "number"])
+    → Mapped<Page>("pages", Page.fromValue).keyedBy(["document_id", "number"])
 
 /** A document with its pages, which it owns: the rows of `pages` that point at it, put in, read and taken out with it. */
 fn documents() → Mapped<Document>
-    → Mapped<Document>("documents", d → d.toValue(), v → Document.fromValue(v)).owns("pages", pages(), "document_id", "number")
+    → Mapped<Document>("documents", Document.fromValue).owns("pages", pages(), "document_id", "number")
 
 /** A document as a list shows it: no page is read. */
 fn summaries() → Mapped<Document>

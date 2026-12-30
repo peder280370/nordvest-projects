@@ -136,9 +136,16 @@ What is in each:
 - `x!` after a nil check is an error: the value is already known not to be nil there.
 - A bare `→` is not a statement; a function without a result leaves with `return`.
 - Several values in one match arm are joined by `|`: `"Td" | "TD":`.
-- `then` and `else` are reserved, also as method names.
+- A word of the language (`then`, `where`, `by`) names no variable, parameter or top-level function; a
+  method or a field may have it.
 - `xs.pop()` gives the element, not a nullable; test the length first.
-- `e` is a constant unless a variable, field or global of that name is in scope.
+- The constant is `ℯ` (`math.e`); `e` is a name like any other.
+- `%` is what `÷` leaves, with the sign of the divisor: `-7 % 2` is 1. `a.remainder(b)` is C's.
+- `+ - *` on `int` that overflow stop the program, except in a release build; a hash that is meant
+  to wrap says `wrappingMul`.
+- A `Result` in a string is an error: `{r ?? other}`, or `r.toString()` to show it. `x?` needs a
+  function that returns a `Result`; `f() ?? e → other(e)` names the error where it is dealt with.
+- "Between" is a chain: `0 ≤ i < n`.
 - A `pure fn` reads a top-level `let` array only while the whole program reads it in place
   (`T[i]`, `x ∈ T`, `for x in T`); passed to a function it is no longer a constant.
 - `a = a + b` copies all of `a`; `a.pushAll(b)` appends.

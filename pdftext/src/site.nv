@@ -57,9 +57,8 @@ fn kept(text: str) → str
 
 /** One page of a document: its text, or the problem in reading it. */
 fn pageOf(doc: Pdf, index: int) → Page
-    → match doc.pageText(index)
-        Ok(text): → Page(index + 1, kept(text))
-        Err(e):   → Page(index + 1, "", kept("{e}"))
+    let text = doc.pageText(index) ?? e → return Page(index + 1, "", kept("{e}"))
+    → Page(index + 1, kept(text))
 
 /** The file that a request brings in the field `document` of its form, read, for an owner, who is called `sender`. */
 fn uploaded(req: Request, owner: str, sender: str) → Result<Document>
@@ -142,55 +141,46 @@ class Site(app: App, store: Store)
 
     /** A document kept, and what `answer` makes of it as it is kept. */
     fn saving(document: Document, answer: fn(Document) → Response) → Response
-        → match store.save(document)
-            Ok(stored): → answer(stored)
-            Err(e):     → failed("keeping a document", e)
+        → answer(store.save(document) ?? e → return failed("keeping a document", e))
 
     /** `POST /text`: the file of the form, kept and shown. */
     fn text(req: Request) → Response
-        → match uploaded(req, owner(req), sender(req))
-            Ok(document): → saving(document, stored → shown(req, stored))
-            Err(e):      → form(req, "{e}", 422)
+        let document = uploaded(req, owner(req), sender(req)) ?? e → return form(req, "{e}", 422)
+        → saving(document, stored → shown(req, stored))
 
     /** `POST /api/text`: the same, as JSON. */
     fn api(req: Request) → Response
-        → match uploaded(req, owner(req), sender(req))
-            Ok(document): → saving(document, stored → Response.json(stored.toValue()))
-            Err(e):      → Response.json(Map(["error": Str("{e}")]), 422)
+        let document = uploaded(req, owner(req), sender(req)) ?? e → return Response.json(Map(["error": Str("{e}")]), 422)
+        → saving(document, stored → Response.json(stored.toValue()))
 
     /** `GET /documents/:id`: a document of the store, as the page of a file that was just read. */
     fn one(req: Request) → Response
         let id = key(req) ?? → Response.error(404)
-        match store.find(asker(req), id)
-            Ok(found): → found ?▷ app.page("text.html", _.toValue()) ?? Response.error(404)
-            Err(e): → failed("reading a document", e)
+        let found = store.find(asker(req), id) ?? e → return failed("reading a document", e)
+        → found ?▷ app.page("text.html", _.toValue()) ?? Response.error(404)
 
     /** `POST /documents/:id/forget`: out of the store, and back to the first page. */
     fn delete(req: Request) → Response
         let id = key(req) ?? → Response.error(404)
-        match store.delete(asker(req), id)
-            Ok(gone): → if gone then Response.redirect("/") else Response.error(404)
-            Err(e): → failed("forgetting a document", e)
+        let gone = store.delete(asker(req), id) ?? e → return failed("forgetting a document", e)
+        → if gone then Response.redirect("/") else Response.error(404)
 
     /** `GET /api/documents`: what the store has for whoever asks. */
     fn apiList(req: Request) → Response
-        match store.findAll(asker(req))
-            Ok(documents): → Response.json(List([d.toValue() for d in documents]))
-            Err(e): → failed("listing the store", e)
+        let documents = store.findAll(asker(req)) ?? e → return failed("listing the store", e)
+        → Response.json(List([d.toValue() for d in documents]))
 
     /** `GET /api/documents/:id`. */
     fn apiOne(req: Request) → Response
         let id = key(req) ?? → Response.error(404)
-        match store.find(asker(req), id)
-            Ok(found): → found ?▷ Response.json(_.toValue()) ?? Response.error(404)
-            Err(e): → failed("reading a document", e)
+        let found = store.find(asker(req), id) ?? e → return failed("reading a document", e)
+        → found ?▷ Response.json(_.toValue()) ?? Response.error(404)
 
     /** `DELETE /api/documents/:id`. */
     fn apiDelete(req: Request) → Response
         let id = key(req) ?? → Response.error(404)
-        match store.delete(asker(req), id)
-            Ok(gone): → if gone then Response.json(Map(["forgotten": Int(id)])) else Response.error(404)
-            Err(e): → failed("forgetting a document", e)
+        let gone = store.delete(asker(req), id) ?? e → return failed("forgetting a document", e)
+        → if gone then Response.json(Map(["forgotten": Int(id)])) else Response.error(404)
 
 /**
  * The site: its pages and its routes, not yet listening. The pages are the files of the directory

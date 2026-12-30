@@ -29,7 +29,7 @@ fn everyShapeIsInOneLeaf()
     assertEq(tree.order.sorted(), [i for i in [0, 100[])
     let counts = [leaf % 8 for leaf in tree.leaves if leaf ≠ 0]
     assertEq(counts.sum(), 100)
-    assertTrue(∀ c ∈ counts: c ≥ 1 ∧ c ≤ 4)
+    assertTrue(∀ c ∈ counts: 1 ≤ c ≤ 4)
 
 @test
 fn aLeafsBoxHoldsItsShapes()

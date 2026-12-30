@@ -168,7 +168,7 @@ fn nearerOf(shapes: Buffer<f32x4>, first: int, count: int, o: f64x4, d: f64x4, b
     var found = best
     for i in [first, first + count[
         let t = hit(shapes, i, o, d)
-        if t > 0.0 ∧ t < found.distance
+        if 0.0 < t < found.distance
             found = Hit(i, t)
     → found
 
@@ -601,7 +601,7 @@ pub fn smoothed(light: Buffer<f32x4>, surface: Buffer<f32x4>, x: int, y: int, wi
         for dx in [-2, 2]
             let px = x + dx * step
             let py = y + dy * step
-            if px ≥ 0 ∧ px < width ∧ py ≥ 0 ∧ py < height
+            if 0 ≤ px < width ∧ 0 ≤ py < height
                 let there = light[py * width + px]
                 let apart = there - here
                 let w = share(dx) * share(dy) * alike(faces, surface[py * width + px]) * exp(-dot3(apart, apart) / (wide * wide))

@@ -31,7 +31,7 @@ pub fn ascii85(data: [int]) → [int]
             break
         if b == 122 ∧ group.length == 0
             group = [0, 0, 0, 0, 0]         // z: four zero bytes
-        else if 33 ≤ b ∧ b ≤ 117
+        else if 33 ≤ b ≤ 117
             group.push(b - 33)
         if group.length == 5
             out.pushAll(bytes85(group, 4))
